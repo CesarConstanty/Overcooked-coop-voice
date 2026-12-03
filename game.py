@@ -17,6 +17,7 @@ from copy import deepcopy, copy
 from overcooked_ai_py.static import LAYOUTS_DIR
 from time import gmtime, asctime
 from utils import ThreadSafeDict
+from player_directives import PlayerDirectives, available_subtasks, check_command
 
 # Logger enfant : hérite des handlers du logger 'overcooked' configuré dans app.py.
 logger = logging.getLogger("overcooked.game")
@@ -905,6 +906,9 @@ class PlanningGame(OvercookedGame):
         self._agent_blocked_episode_active = False
         self.human_counter_share = 0
         self.infos = []
+        self.directives = PlayerDirectives()
+        self.player_intentions_log = []
+        self.voice_events = []
         
         # Initialize trial_id for compatibility
         self.trial_id = None
@@ -1247,6 +1251,10 @@ class PlanningGame(OvercookedGame):
         self._agent_blocked_episode_active = False
         self.human_counter_share = 0
         self.infos = []
+        # [COMM JOUEUR→IA] Consignes et journaux, propres à chaque essai.
+        self.directives = PlayerDirectives()
+        self.player_intentions_log = []
+        self.voice_events = []
         
         # Trigger automatic slowdown at trial start if enabled
         # Note: curr_trial_in_game will be incremented by super().activate(), so we check current value
@@ -1332,6 +1340,7 @@ class PlanningGame(OvercookedGame):
         prev_state, joint_action, info = super(
             PlanningGame, self).apply_actions()
         self.infos.append(info['event_infos'])
+        self._lift_directives_on_delivery(prev_state, info['event_infos'])
         self._record_partner_blockages(prev_state, joint_action)
 
         # Triplet system: if an order was served, advance triplet
@@ -1468,24 +1477,111 @@ class PlanningGame(OvercookedGame):
         if policy.motion_goal:
             return policy.chosen_goal[0]
 
+    def available_subtasks(self):
+        """Étapes existant dans cette partie : la découpe suit `cutting_enabled`."""
+        return available_subtasks(bool(getattr(self.mdp, "cutting_enabled", False)))
+
+    def voice_enabled(self):
+        config = getattr(self, "config", None) or {}
+        return bool(config.get("bidirectionnelle") and (config.get("voice") or {}).get("enabled"))
+
+    def voice_context(self):
+        """Contexte envoyé au service vocal, relu au moment de l'appel."""
+        return {
+            "orders": [list(r.ingredients) for r in self.state.all_orders],
+            "subtasks": self.available_subtasks(),
+            "current_recipe": self.directives.recipe,
+            "current_subtasks": self.directives.steps,
+            "current_ingredients": self.directives.ingredients,
+        }
+
+    def public_directives(self):
+        """Consignes en vigueur, pour l'affichage client."""
+        d = self.directives
+        return {"recipe": d.recipe, "steps": list(d.steps), "ingredients": list(d.ingredients),
+                "avoided_recipe": d.avoided_recipe, "excluded_recipe": d.excluded_recipe,
+                "avoided_steps": list(d.avoided_steps), "avoided_ingredients": list(d.avoided_ingredients)}
+
+    def _planning_policy(self):
+        # La communication bidirectionnelle doit être activée dans la config, sinon on ignore.
+        if not (getattr(self, 'config', None) or {}).get('bidirectionnelle'):
+            return None
+        return self.npc_policies.get(getattr(self, 'planning_agent_id', None))
+
+    def _push_directives(self, policy):
+        """Traduit les consignes en primitives lues par l'agent à sa prochaine décision."""
+        for name, value in self.directives.compile(self.available_subtasks()).items():
+            setattr(policy, name, value)
+
+    def _log_player_intention(self, source, commands, request_id=None):
+        self.player_intentions_log.append({
+            "source": source,                       # "button" | "voice"
+            "time_elapsed": time() - self.start_time,
+            "cur_gameloop": self.curr_tick,
+            "commands": commands,
+            **({"request_id": request_id} if request_id else {}),
+        })
+
     def set_player_intention(self, section, value):
         """[COMM JOUEUR→IA] Applique une consigne du joueur humain à l'agent planificateur.
 
         - section 'distal'   : value = liste d'ingrédients de la recette à viser (ou None pour relâcher)
         - section 'proximal' : value = code de sous-tâche 'ingredient'|'chop'|'pot'|'serve' (ou None)
 
-        L'écriture d'attribut est atomique (GIL) ; l'agent la lit dans son thread de décision
+        Retourne False si la consigne est ignorée. L'agent la lit dans son thread de décision
         (npc_policy_consumer) au prochain appel à action()."""
-        # La communication bidirectionnelle doit être activée dans la config, sinon on ignore.
-        if not (getattr(self, 'config', None) or {}).get('bidirectionnelle'):
+        policy = self._planning_policy()
+        if policy is None or section not in ('distal', 'proximal'):
+            return False
+        if value:
+            command = {"section": section, "action": "set"}
+            command.update({"recipe": value} if section == 'distal' else {"subtasks": [value]})
+            # Recette non vérifiée contre les commandes : le client la relâche lui-même si elle disparaît.
+            if check_command(command, None, self.available_subtasks()):
+                logger.warning("[COMM] consigne de bouton ignorée : %s=%r", section, value)
+                return False
+        else:
+            command = {"section": section, "action": "clear"}
+        self.directives.click(section, value or None)
+        self._push_directives(policy)
+        self._log_player_intention("button", [command])
+        return True
+
+    def apply_voice_commands(self, commands, request_id=None):
+        """[COMM JOUEUR→IA] Revérifie puis applique des commandes vocales, en tout ou rien.
+
+        Retourne (appliqué, code d'erreur). À appeler sous `self.lock`."""
+        policy = self._planning_policy()
+        if policy is None or not self.voice_enabled():
+            return False, "disabled"
+        if getattr(policy, "_coop", None):
+            return False, "agent_unsupported"       # la couche coopérative ignore les consignes
+        if not isinstance(commands, list) or not 1 <= len(commands) <= 4:
+            return False, "invalid"
+        orders = [list(r.ingredients) for r in self.state.all_orders]
+        available = self.available_subtasks()
+        for command in commands:
+            error = check_command(command, orders, available)
+            if error:
+                return False, error
+        current = self.directives.recipe or (getattr(policy, "intentions", None) or {}).get("recipe")
+        for command in commands:
+            self.directives.apply(command, list(current) if current else None)
+        self._push_directives(policy)
+        self._log_player_intention("voice", commands, request_id)
+        return True, "ok"
+
+    def _lift_directives_on_delivery(self, prev_state, event_infos):
+        d = self.directives
+        if not (d.excluded_recipe or d.avoided_recipe):
             return
-        policy = self.npc_policies.get(getattr(self, 'planning_agent_id', None))
-        if policy is None:
-            return
-        if section == 'distal':
-            policy.forced_recipe = value if value else None
-        elif section == 'proximal':
-            policy.forced_subtask = value if value else None
+        for idx, delivered in enumerate(event_infos.get('soup_delivery', [])):
+            player = prev_state.players[idx]
+            if delivered and player.has_object() and player.get_object().name == 'soup':
+                d.on_delivery(list(player.get_object().ingredients))
+                policy = self._planning_policy()
+                if policy is not None:
+                    self._push_directives(policy)
 
     def get_state(self):
         state_dict = {}
@@ -1598,6 +1694,9 @@ class PlanningGame(OvercookedGame):
                 "hl_switch": self.trajectory[-1]["hl_switch"],
                 "achieved_orders_len": self.trajectory[-1]["achieved_orders_len"],
                 "bloc": self.step,
+                # [COMM JOUEUR→IA] Consignes données (boutons et voix) et demandes vocales.
+                "player_intentions": deepcopy(self.player_intentions_log),
+                "voice_events": deepcopy(self.voice_events),
                 "trajectory": self.trajectory,
                 "config" : self.config}
 

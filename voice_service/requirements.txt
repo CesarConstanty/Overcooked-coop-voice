@@ -1,0 +1,12 @@
+# Dépendances du SERVICE VOCAL (processus séparé, venv « overcooked-voice »).
+# NE PAS installer dans le venv du jeu : le jeu tourne sous eventlet (monkey_patch) et
+# n'a besoin que de `requests` pour appeler ce service.
+faster-whisper==1.2.1
+ctranslate2==4.9.1
+av==18.1.1
+fastapi==0.165.0
+uvicorn==0.55.0
+httpx==0.29.0
+pydantic==2.14.4
+# Tests
+pytest==9.2.0

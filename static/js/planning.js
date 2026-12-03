@@ -286,6 +286,7 @@ socket.on('start_game', function(data) {
         triplet_display_min : data.config.triplet_display_min || 10,
         triplet_display_max : data.config.triplet_display_max || 30,
         bidirectionnelle : data.config.bidirectionnelle === true,
+        cutting_enabled : data.config.cutting_enabled === true,
     };
     window.spectating = data.spectating;
     $('#error-exit').hide();
@@ -341,6 +342,7 @@ socket.on('reset_game', function(data) {
             triplet_display_min : data.config.triplet_display_min || 10,
             triplet_display_max : data.config.triplet_display_max || 30,
             bidirectionnelle : data.config.bidirectionnelle === true,
+            cutting_enabled : data.config.cutting_enabled === true,
         };
         if (!window.spectating) {
             enable_key_listener();

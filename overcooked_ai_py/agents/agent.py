@@ -304,6 +304,11 @@ class PlanningAgent(Agent):
         # [COMM JOUEUR→IA] Consignes du joueur (None = aucun forçage).
         self.forced_recipe = None    # section distale : liste d'ingrédients de la recette à viser
         self.forced_subtask = None   # section proximale : 'ingredient'|'chop'|'pot'|'serve'
+        # Consignes vocales (cf. player_directives.PlayerDirectives.compile).
+        self.forced_subtasks = None  # plusieurs étapes permises à la fois (liste)
+        self.only_ingredients = None # seuls ingrédients à aller chercher (None = tous)
+        self.avoided_recipes = []    # recettes (ingrédients triés) à ne pas choisir
+        self.reserved_recipes = []   # parmi elles, celles que le joueur fera et servira lui-même
         self.reset()
 
     def reset(self):
@@ -314,6 +319,10 @@ class PlanningAgent(Agent):
         # [COMM JOUEUR→IA] Réinitialiser les consignes du joueur à chaque nouvel essai.
         self.forced_recipe = None
         self.forced_subtask = None
+        self.forced_subtasks = None
+        self.only_ingredients = None
+        self.avoided_recipes = []
+        self.reserved_recipes = []
         #self.mdp = mdp
         #self.mlam = MediumLevelActionManager.from_pickle_or_compute(self.mdp, NO_COUNTERS_PARAMS)
 
@@ -345,7 +354,7 @@ class PlanningAgent(Agent):
         # [COMM JOUEUR→IA] Forçage STRICT d'une sous-tâche demandée par le joueur (section proximale).
         # L'IA ne fait QUE l'étape demandée ; si elle n'est pas réalisable dans l'état courant,
         # elle reste immobile (STAY), sans déclencher la logique auto_unstuck.
-        if self.forced_subtask is not None:
+        if self.forced_subtask is not None or self.forced_subtasks:
             forced_goals = self._forced_motion_goals(state)
             if len(forced_goals) == 0:
                 self.chosen_goal = state.players_pos_and_or[self.agent_index]
@@ -1106,10 +1115,72 @@ class PlanningAgent(Agent):
                 cookable.append(pot_pos)
         return cookable
 
+    # Plusieurs étapes permises : la plus avancée du pipeline d'abord.
+    _SUBTASK_PRIORITY = ('serve', 'pot', 'chop', 'ingredient')
+
     def _forced_motion_goals(self, state):
+        """[COMM JOUEUR→IA] Motion goals de la ou des étapes demandées par le joueur.
+
+        Une étape (bouton) : forçage strict historique. Plusieurs étapes (voix) : la première
+        réalisable dans l'ordre _SUBTASK_PRIORITY ; un objet tenu n'est jeté que si AUCUNE des
+        étapes permises n'en a l'usage. Retour [] => rien de réalisable (STAY)."""
+        if self.forced_subtask is not None:
+            goals, discard = self._subtask_motion_goals(state, self.forced_subtask)
+        else:
+            shown_goal = self.intentions['goal']
+            goals, discard = [], bool(self.forced_subtasks)
+            player = state.players[self.agent_index]
+            if player.has_object() and player.get_object().name == 'soup':
+                # Un plat déjà en main se sert, même si le joueur vient de réserver le service.
+                self.intentions['goal'] = 'S'
+                return self._reachable_goals(state, self.mlam.deliver_soup_actions())
+            for sub in self._SUBTASK_PRIORITY:
+                if sub not in self.forced_subtasks:
+                    continue
+                goals, useless = self._subtask_motion_goals(state, sub, several=True)
+                goals = self._reachable_goals(state, goals)
+                discard = discard and useless
+                if goals:
+                    return goals
+                self.intentions['goal'] = shown_goal
+        # [POUBELLE] Objet tenu non pertinent pour l'étape : aller s'en débarrasser.
+        if discard:
+            goals, self.intentions['goal'] = self._discard_actions(state)
+        return self._reachable_goals(state, goals)
+
+    def _reachable_goals(self, state, goals):
+        """Ne conserve que les goals réellement atteignables depuis la position courante."""
+        player = state.players[self.agent_index]
+        return [mg for mg in goals
+                if self.mlam.motion_planner.is_valid_motion_start_goal_pair(player.pos_and_or, mg)]
+
+    def _wanted_ingredients(self, state, info, several):
+        """Ingrédients à aller chercher pour l'étape « ingredient »."""
+        missing = list(info.get('missing_ingredients_in_MA_pot', [])) if info else []
+        if several:
+            # Ne pas rapporter en double ce qui est déjà en route (planche ou mains du partenaire).
+            mdp = self.mlam.mdp
+            boards = set(mdp.get_cutting_board_locations()) if getattr(mdp, 'cutting_enabled', False) else set()
+            on_the_way = [o.name for o in state.objects.values() if o.position in boards]
+            partner = state.players[1 - self.agent_index]
+            if partner.has_object():
+                on_the_way.append(partner.get_object().name)
+            for name in on_the_way:
+                if name in missing:
+                    missing.remove(name)
+        if self.only_ingredients is not None:
+            wanted = [i for i in missing if i in self.only_ingredients]
+            if not wanted and self.forced_subtasks == ['ingredient']:
+                # « va chercher un oignon » : ordre explicite, si une commande en contient.
+                wanted = [i for i in self.only_ingredients
+                          if any(i in r.ingredients for r in state.all_orders)]
+            return wanted
+        return missing
+
+    def _subtask_motion_goals(self, state, sub, several=False):
         """[COMM JOUEUR→IA] Forçage STRICT d'une étape du pipeline (section proximale).
 
-        Retourne la liste (filtrée par atteignabilité) des motion goals correspondant
+        Retourne (goals, discard). goals : la liste (à filtrer par atteignabilité) des motion goals correspondant
         UNIQUEMENT à l'étape demandée. Réutilise les générateurs du mlam.
 
         Règle de déblocage (poubelle) : si l'IA tient un objet qui l'empêche de réaliser
@@ -1142,21 +1213,23 @@ class PlanningAgent(Agent):
         is_raw_ingredient = held_name in ('onion', 'tomato') and not held_chopped
         is_chopped_ingredient = held_name in ('onion', 'tomato') and held_chopped
 
-        sub = self.forced_subtask
         goals = []
         discard = False   # True => objet tenu non pertinent : aller le jeter à la poubelle
 
         if sub == 'ingredient':
             # Prendre un ingrédient (oignon/tomate) et l'amener à la planche à découper.
             if held is None:
-                info = self._resolve_hl_action(state)
-                missing = list(info.get('missing_ingredients_in_MA_pot', [])) if info else []
+                missing = self._wanted_ingredients(state, self._resolve_hl_action(state), several)
                 if 'onion' in missing:
                     goals = am.pickup_onion_actions(counter_objects, state=state, player_idx=self.agent_index)
                     self.intentions['goal'] = 'O'
                 elif 'tomato' in missing:
                     goals = am.pickup_tomato_actions(counter_objects, state=state, player_idx=self.agent_index)
                     self.intentions['goal'] = 'T'
+            elif is_raw_ingredient and not cutting_enabled:
+                # Sans découpe, « apporter » mène directement à la marmite.
+                goals = self._valid_fill_pots(state, pot_states_dict, held_name)
+                self.intentions['goal'] = 'P'
             elif is_raw_ingredient:
                 goals = am.put_ingredient_on_board_actions(state)
                 self.intentions['goal'] = 'C'
@@ -1182,6 +1255,8 @@ class PlanningAgent(Agent):
                 if chopped_on_board:
                     goals = am.pickup_chopped_actions(chopped_on_board)
                     self.intentions['goal'] = 'C'
+                elif not cutting_enabled:
+                    goals = self._fill_or_cook_goals(state, counter_objects, pot_states_dict, several)
                 else:
                     goals = am._get_ml_actions_for_positions(self._cookable_pots(state, pot_states_dict))
                     self.intentions['goal'] = 'P'
@@ -1201,26 +1276,60 @@ class PlanningAgent(Agent):
         elif sub == 'serve':
             # Récupérer les plats dans la marmite et les servir.
             if held is None:
-                if pot_states_dict['ready'] or pot_states_dict['cooking']:
+                partner = state.players[1 - self.agent_index]
+                soups = len(pot_states_dict['ready']) + len(pot_states_dict['cooking'])
+                if several and partner.has_object() and partner.get_object().name == 'dish':
+                    soups -= 1        # le partenaire vient déjà chercher cette soupe
+                if soups > 0:
                     goals = am.pickup_dish_actions(counter_objects, state=state, player_idx=self.agent_index)
                     self.intentions['goal'] = 'D'
             elif held_name == 'dish':
                 goals = am.pickup_soup_with_dish_actions(pot_states_dict, only_nearly_ready=True)
                 self.intentions['goal'] = 'P'
+                # Soupe déjà emportée par le partenaire : ne pas rester bloqué avec l'assiette.
+                discard = several and not (pot_states_dict['ready'] or pot_states_dict['cooking'])
             elif held_name == 'soup':
                 goals = am.deliver_soup_actions()
                 self.intentions['goal'] = 'S'
             else:
                 discard = True   # ingrédient (brut/coupé) : non pertinent pour servir
 
-        # [POUBELLE] Objet tenu non pertinent pour l'étape : aller s'en débarrasser.
-        if discard:
-            goals, self.intentions['goal'] = self._discard_actions(state)
+        return goals, discard
 
-        # Ne conserver que les goals réellement atteignables depuis la position courante.
-        goals = [mg for mg in goals
-                 if self.mlam.motion_planner.is_valid_motion_start_goal_pair(player.pos_and_or, mg)]
-        return goals
+    def _fill_or_cook_goals(self, state, counter_objects, pot_states_dict, several):
+        """Étape « pot » sans découpe, mains vides : ingrédient manquant de la recette visée, sinon
+        lancer la cuisson. _cookable_pots seul ne convient pas : avec ["onion"] en commande, il
+        cuirait dès le premier oignon."""
+        am = self.mlam
+        info = self._resolve_hl_action(state)
+        target = sorted(info['recipe'].ingredients) if info else None
+        pot_pos = info['most_advanced_pot'] if info else None
+        if target and pot_pos is not None and state.has_object(pot_pos):
+            soup = state.get_object(pot_pos)
+            if not soup.is_cooking and not soup.is_ready and sorted(soup.ingredients) == target:
+                self.intentions['goal'] = 'P'
+                return am._get_ml_actions_for_positions([pot_pos])
+        if several and 'ingredient' not in self.forced_subtasks:
+            return []                  # le joueur se charge d'apporter les ingrédients
+        missing = self._wanted_ingredients(state, info, several)
+        if 'onion' in missing:
+            self.intentions['goal'] = 'O'
+            return am.pickup_onion_actions(counter_objects, state=state, player_idx=self.agent_index)
+        if 'tomato' in missing:
+            self.intentions['goal'] = 'T'
+            return am.pickup_tomato_actions(counter_objects, state=state, player_idx=self.agent_index)
+        return []
+
+    def _without_player_soups(self, state, pot_states_dict):
+        """Masque les soupes en cuisson ou prêtes d'une recette laissée au joueur, sauf s'il ne
+        reste que celles-là à faire."""
+        if all(sorted(r.ingredients) in self.reserved_recipes for r in state.all_orders):
+            return pot_states_dict
+        visible = defaultdict(list, {key: list(pots) for key, pots in pot_states_dict.items()})
+        for key in ('cooking', 'ready'):
+            visible[key] = [p for p in visible[key]
+                            if sorted(state.get_object(p).ingredients) not in self.reserved_recipes]
+        return visible
 
     def ml_action(self, state):
         """
@@ -1240,6 +1349,8 @@ class PlanningAgent(Agent):
             list(self.mlam.mdp.terrain_pos_dict['X'])
         )
         pot_states_dict = self.mlam.mdp.get_pot_states(state)
+        if self.reserved_recipes:
+            pot_states_dict = self._without_player_soups(state, pot_states_dict)
 
         # État des planches à découper.
         cutting_enabled = getattr(
@@ -1985,7 +2096,12 @@ class PlanningAgent(Agent):
                 }
         # breakpoint()
             
-        
+        # [COMM JOUEUR→IA] Recettes réservées par le joueur ou à quitter. S'il ne reste qu'elles,
+        # l'agent aide plutôt que de rester immobile.
+        if self.avoided_recipes:
+            others = {r: i for r, i in all_recipes.items() if sorted(r.ingredients) not in self.avoided_recipes}
+            all_recipes = others or all_recipes
+
         return all_recipes
         
         

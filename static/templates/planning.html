@@ -34,6 +34,7 @@
   <!-- Project Scripts -->
   <script src="static/js/graphics.js"></script>
   <script src="static/js/planning.js"></script>
+  <script src="static/js/voice.js"></script>
   <!-- Les questionnaires sont désormais des pages HTML autonomes servies par
        le séquenceur /questionnaire/<slot> ; plus de SurveyJS ni d'overlays ici. -->
 
@@ -134,9 +135,31 @@
             <span class="badge badge-pill badge-secondary px-3 py-2" aria-live="polite">Auto start in <span id="countdown-value">5</span>s</span>
           </div>
           -->
+          <!-- Commande vocale : affiché par voice.js seulement si elle est activée dans la config -->
+          <div id="voice-setup" class="mb-3 text-left border rounded p-2" style="display:none;">
+            <div class="d-flex align-items-center mb-2">
+              <strong class="mr-auto">Commande vocale</strong>
+              <button id="voice-test" class="btn btn-outline-secondary btn-sm" type="button">Tester le micro</button>
+            </div>
+            <select id="voice-device" class="form-control form-control-sm mb-2" style="display:none;"></select>
+            <div class="progress mb-1" style="height: 8px;"><div id="voice-meter" class="progress-bar bg-success" style="width:0%; transition:none;"></div></div>
+            <small id="voice-mic-message" class="text-muted d-block">Clique sur « Tester le micro » et autorise l'accès.</small>
+            <small id="voice-service" class="text-muted d-block"></small>
+          </div>
           <button id="start-game" class="btn btn-primary btn-lg btn-block" type="button">Start Game</button>
         </div>
       </div>
+    </div>
+    <!-- Hors de #overcooked, vidé à chaque démarrage de partie -->
+    <div id="voice-panel" class="mx-auto mb-2 p-2 border rounded bg-white text-left" style="display:none; max-width: 760px;">
+      <div class="d-flex align-items-center">
+        <button id="voice-button" class="btn btn-sm btn-outline-danger mr-2" type="button" tabindex="-1" disabled>🎤 Parler</button>
+        <span id="voice-state" class="badge badge-light mr-2" aria-live="polite"></span>
+        <span id="voice-message" class="small"></span>
+      </div>
+      <div class="progress my-1" style="height: 4px;"><div id="voice-meter-game" class="progress-bar bg-danger" style="width:0%; transition:none;"></div></div>
+      <div id="voice-transcription" class="small text-muted" style="min-height: 1.3em;"></div>
+      <div id="voice-directives" class="small font-weight-bold" style="min-height: 1.3em;"></div>
     </div>
     <div id="overcooked"></div>
     <div id="error-exit" style="display:none;">Game ended unexpectedly (probably due to another user disconnecting)</div>

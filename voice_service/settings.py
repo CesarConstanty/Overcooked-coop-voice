@@ -1,0 +1,46 @@
+"""Paramètres du service vocal, lus dans l'environnement (aucun secret requis)."""
+import os
+from dataclasses import dataclass, field
+
+
+def _int(name, default):
+    return int(os.getenv(name, str(default)))
+
+
+def _float(name, default):
+    return float(os.getenv(name, str(default)))
+
+
+@dataclass(frozen=True)
+class Settings:
+    # Réseau : boucle locale uniquement, le service n'a pas d'authentification.
+    host: str = field(default_factory=lambda: os.getenv("VOICE_HOST", "127.0.0.1"))
+    port: int = field(default_factory=lambda: _int("VOICE_PORT", 5055))
+
+    # ASR : nom faster-whisper OU chemin d'un modèle CTranslate2 local.
+    asr_engine: str = field(default_factory=lambda: os.getenv("VOICE_ASR_ENGINE", "faster-whisper"))
+    asr_model: str = field(default_factory=lambda: os.getenv("VOICE_ASR_MODEL", "small"))
+    asr_device: str = field(default_factory=lambda: os.getenv("VOICE_ASR_DEVICE", "cpu"))
+    asr_compute: str = field(default_factory=lambda: os.getenv("VOICE_ASR_COMPUTE", "int8"))
+    asr_threads: int = field(default_factory=lambda: _int("VOICE_ASR_THREADS", 3))
+    asr_beam: int = field(default_factory=lambda: _int("VOICE_ASR_BEAM", 1))
+
+    # LLM
+    llm_engine: str = field(default_factory=lambda: os.getenv("VOICE_LLM_ENGINE", "ollama"))
+    llm_model: str = field(default_factory=lambda: os.getenv("VOICE_LLM_MODEL", "qwen3.5:4b"))
+    ollama_url: str = field(default_factory=lambda: os.getenv("OLLAMA_URL", "http://127.0.0.1:11434"))
+    llm_threads: int = field(default_factory=lambda: _int("VOICE_LLM_THREADS", 3))
+    llm_timeout_s: float = field(default_factory=lambda: _float("VOICE_LLM_TIMEOUT_S", 10))
+    llm_num_ctx: int = field(default_factory=lambda: _int("VOICE_LLM_NUM_CTX", 2048))
+    # chatml = prompt rendu ici, partie fixe lue une seule fois (famille Qwen) ;
+    # auto = gabarit d'Ollama, pour tout autre modèle.
+    llm_template: str = field(default_factory=lambda: os.getenv("VOICE_LLM_TEMPLATE", "chatml"))
+    # 1 = passer le schéma JSON à Ollama (`format`) ; 0 = consigne seule + rejet Pydantic
+    # (repli si le moteur ignore `format` quand la réflexion est coupée, cf. ollama#14645).
+    llm_use_format: bool = field(default_factory=lambda: os.getenv("VOICE_LLM_USE_FORMAT", "1") == "1")
+
+    # Bornes de sécurité
+    max_audio_bytes: int = field(default_factory=lambda: _int("VOICE_MAX_AUDIO_BYTES", 512 * 1024))
+    max_audio_s: float = field(default_factory=lambda: _float("VOICE_MAX_AUDIO_S", 12))
+    max_text_chars: int = field(default_factory=lambda: _int("VOICE_MAX_TEXT_CHARS", 400))
+    max_waiting: int = field(default_factory=lambda: _int("VOICE_MAX_WAITING", 4))

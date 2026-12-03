@@ -87,6 +87,13 @@ function drawState(state) {
 // Invoked at 'start_game' event déclenché par app.py, écouté par planning.js 
 // qui définie graphics_config avec les paramètres de la partie
 // CORRECTIF 3: Préchargement garanti avant le premier essai
+// [COMM JOUEUR→IA] Consignes vocales acceptées par le serveur (voice.js) -> encadrés des boutons.
+window.applyExternalIntention = function(directives) {
+    const scene = (typeof graphics !== 'undefined' && graphics && graphics.game)
+        ? graphics.game.scene.getScene('PlayGame') : null;
+    if (scene && scene.applyExternalIntention) { scene.applyExternalIntention(directives); }
+};
+
 function graphics_start(graphics_config) {
     //scene_config.player_colors = graphics_config.player_colors;
     scene_config.condition = graphics_config.condition;
@@ -97,6 +104,7 @@ function graphics_start(graphics_config) {
     scene_config.show_score = graphics_config.show_score;
     // [COMM JOUEUR→IA] Active l'affichage des boutons de communication d'intention bidirectionnelle
     scene_config.bidirectionnelle = graphics_config.bidirectionnelle;
+    scene_config.cutting_enabled = graphics_config.cutting_enabled;
 
     // Créer le gestionnaire graphique
     graphics = new GraphicsManager(game_config, scene_config, graphics_config);
@@ -241,6 +249,8 @@ class OvercookedScene extends Phaser.Scene { // dessine les éléments individue
         this.bidirectionnelle = config.bidirectionnelle === true;
         this.selectedDistal = null;    // recette sélectionnée (JSON des ingrédients) ou null
         this.selectedProximal = null;  // sous-tâche sélectionnée ('ingredient'|'chop'|'pot'|'serve') ou null
+        this.voiceSteps = [];          // plusieurs sous-tâches demandées à la voix
+        this.cuttingEnabled = config.cutting_enabled !== false;   // sans découpe : pas de bouton « découper »
     }
 
     set_state(state) {
@@ -320,6 +330,7 @@ class OvercookedScene extends Phaser.Scene { // dessine les éléments individue
         // Le forçage côté serveur est lui aussi réinitialisé via agent.reset() dans PlanningGame.activate().
         this.selectedDistal = null;
         this.selectedProximal = null;
+        this.voiceSteps = [];
         this.drawLevel();
         this.events.once('shutdown', () => this.teardownAudioUnlockListeners());
         this.events.once('destroy', () => this.teardownAudioUnlockListeners());
@@ -1370,7 +1381,7 @@ class OvercookedScene extends Phaser.Scene { // dessine les éléments individue
             { code: 'chop',       icons: [['terrain_cut', 'cutting_board.png']] },
             { code: 'pot',        icons: [['tiles', 'pot.png']] },
             { code: 'serve',      icons: [['objects', 'dish.png']] },
-        ];
+        ].filter(d => d.code !== 'chop' || this.cuttingEnabled);
         const y = 328, slotW = 56, slotH = 44, gap = 66;
         for (let i = 0; i < defs.length; i++) {
             const x = board_width + 10 + gap * i;
@@ -1435,6 +1446,7 @@ class OvercookedScene extends Phaser.Scene { // dessine les éléments individue
                 window.sendPlayerIntention('distal', this.selectedDistal ? value : null);
             }
         } else {
+            this.voiceSteps = [];
             this.selectedProximal = (this.selectedProximal === value) ? null : value;
             if (window.sendPlayerIntention) {
                 window.sendPlayerIntention('proximal', this.selectedProximal ? value : null);
@@ -1443,8 +1455,24 @@ class OvercookedScene extends Phaser.Scene { // dessine les éléments individue
         this._updateCommBorders(sprites);
     }
 
+    // Reflète des consignes données à la voix, déjà appliquées par le serveur : met à jour les
+    // encadrés SANS rien réémettre (redessinés au prochain état reçu).
+    applyExternalIntention(directives) {
+        const steps = directives.steps || [];
+        this.selectedDistal = directives.recipe ? JSON.stringify(directives.recipe) : null;
+        this.selectedProximal = (steps.length === 1) ? steps[0] : null;
+        this.voiceSteps = (steps.length > 1) ? steps : [];
+    }
+
     _updateCommBorders(sprites) {
         const c = sprites['comm'];
+        c.proximal.forEach(b => {
+            const on = this.voiceSteps.includes(b.code);
+            if (on !== b.voiceOn) {
+                b.bg.setStrokeStyle(on ? 4 : 1, on ? 0x1e90ff : 0xffffff, on ? 1 : 0.35);
+                b.voiceOn = on;
+            }
+        });
         const selD = this.selectedDistal
             ? c.distal.find(b => JSON.stringify(b.ingredients) === this.selectedDistal) : null;
         if (selD) {

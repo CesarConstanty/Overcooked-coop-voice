@@ -1,0 +1,673 @@
+# MISSION : CONSTRUIRE UN PIPELINE VOCAL ASR → LLM → AGENT IA POUR OVERCOOKED, DÉVELOPPÉ SOUS WSL PUIS DÉPLOYÉ SUR NVIDIA JETSON AGX ORIN
+
+## 1. Ton rôle et ton niveau d'exigence
+
+Tu es un ingénieur senior spécialisé dans :
+- le développement d'applications Python ;
+- les architectures d'intelligence artificielle locales ;
+- les systèmes ASR (Automatic Speech Recognition) ;
+- les LLM et leur intégration dans des applications existantes ;
+- les architectures client-serveur et les communications Socket.IO ;
+- le développement sous Linux, WSL2 et Ubuntu ;
+- les environnements NVIDIA CUDA et les plateformes Jetson ;
+- l'optimisation et le déploiement de modèles d'IA sur matériel embarqué.
+
+Tu dois concevoir et documenter un système complet, fonctionnel, reproductible et maintenable.
+
+Ton travail consiste à produire un tutoriel technique exhaustif permettant de construire progressivement un pipeline vocal reliant un joueur humain à un agent artificiel dans le jeu Overcooked.
+
+Tu ne dois pas te contenter de proposer des technologies ou de présenter des exemples génériques. Tu dois expliquer précisément comment les installer, les configurer, les connecter, les tester et les intégrer dans le code existant.
+
+**Exigence rédactionnelle :**
+
+Chaque phrase doit apporter une information technique, une explication causale, une instruction, une précaution ou une justification qui ne peut pas être supprimée sans réduire la qualité du tutoriel.
+
+Évite les formulations vagues, les adjectifs inutiles et les expressions creuses telles que « solution pertinente », « approche intéressante », « il est important de noter » ou « il suffit de ».
+
+Privilégie des explications concrètes, précises, progressives et intelligibles, y compris pour une personne qui maîtrise Python et le fonctionnement général du jeu, mais qui ne possède pas encore d'expérience approfondie dans le déploiement d'une chaîne ASR–LLM.
+
+Ne fais aucune supposition sur le contenu du dépôt, les versions installées, les périphériques disponibles ou les capacités matérielles qui n'ont pas été vérifiées.
+
+Lorsque plusieurs solutions techniques existent, compare-les, explique leurs différences et justifie ton choix.
+
+---
+
+## 2. Contexte du projet et dépôt GitHub
+
+Le projet existant est disponible ici :
+
+https://github.com/CesarConstanty/Overcooked-coop-voice/tree/d%C3%A9veloppement-bidirectionnelle
+
+Branche à examiner impérativement :
+
+`développement-bidirectionnelle`
+
+Le développement est actuellement réalisé sous Windows avec WSL2.
+
+La cible matérielle finale est un NVIDIA Jetson AGX Orin.
+
+Le projet Overcooked est une application Python existante. Il ne faut pas la remplacer par une nouvelle application ni réécrire les mécanismes de fonctionnement du jeu sans justification technique indispensable.
+
+### Première étape obligatoire : audit du dépôt
+
+Avant de proposer une architecture ou d'écrire du code, explore intégralement les fichiers nécessaires de la branche indiquée.
+
+Examine particulièrement :
+
+- `config.json`
+- `app.py`
+- `game.py`
+- `static/js/planning.js`
+- `static/js/graphics.js`
+- `overcooked_ai_py/agents/agent.py`
+- les fichiers définissant `PlanningGame` et les agents planificateurs ;
+- les fichiers de dépendances ;
+- les mécanismes de démarrage et de configuration du serveur ;
+- les éventuels fichiers HTML et JavaScript responsables de l'interface du jeu.
+
+Ne te limite pas aux fichiers cités : recherche les autres fichiers appelés par les mécanismes de communication et d'exécution de l'agent.
+
+Si tu ne peux pas accéder à la branche, indique-le explicitement et demande les fichiers manquants. Ne prétends jamais avoir inspecté un fichier dont tu n'as pas lu le contenu.
+
+### 3. Comprendre et réutiliser la communication bidirectionnelle existante
+
+Une première communication entre le joueur et l'agent est déjà développée.
+
+Le paramètre `bidirectionnelle` du fichier `config.json` permet d'activer cette fonctionnalité dans la configuration de la partie.
+
+Les mécanismes existants comprennent notamment :
+
+**Dans `static/js/planning.js` :**
+
+L'événement Socket.IO `player_intention` permet de transmettre les intentions du joueur.
+
+**Dans `app.py` :**
+
+Le gestionnaire `on_player_intention(data)` réceptionne les données, retrouve la partie du joueur et appelle `game.set_player_intention()`.
+
+**Dans `game.py` :**
+
+La fonction `set_player_intention(section, value)` applique les consignes à l'agent planificateur.
+
+Deux catégories de consignes sont disponibles :
+
+1. `distal` : une liste d'ingrédients représentant la recette que l'agent doit cibler.
+2. `proximal` : une sous-tâche parmi `ingredient`, `chop`, `pot` et `serve`.
+
+**Dans `overcooked_ai_py/agents/agent.py` :**
+
+Les attributs `forced_recipe` et `forced_subtask` permettent à l'agent de prendre en compte ces consignes dans sa sélection d'actions.
+
+Les boutons correspondants sont déjà implémentés dans `static/js/graphics.js`.
+
+Tu dois examiner le fonctionnement réel de ces mécanismes et vérifier les valeurs acceptées, les règles de réinitialisation, les conditions d'activation et les conséquences sur le comportement de l'agent.
+
+Ne crée pas une deuxième interface d'intention ni un mécanisme concurrent qui contournerait les fonctions existantes.
+
+L'objectif est de transformer une phrase prononcée par le joueur en une intention compatible avec les interfaces déjà présentes.
+
+---
+
+## 4. Objectif fonctionnel final
+
+Le système doit permettre le scénario suivant :
+
+1. Le joueur se trouve dans une partie Overcooked.
+2. Il appuie sur un bouton vocal intégré à l'interface du jeu.
+3. Le système commence à enregistrer sa voix avec le microphone sélectionné.
+4. Le joueur prononce une instruction en français.
+5. Il appuie de nouveau sur le bouton pour terminer l'enregistrement, ou l'enregistrement s'arrête selon une règle clairement définie.
+6. L'audio est transmis au moteur ASR.
+7. L'ASR transforme la parole en texte.
+8. Le texte transcrit est transmis à un LLM avec un pré-prompt spécifique.
+9. Le LLM interprète l'intention du joueur à partir du contexte et des possibilités réelles de l'agent.
+10. Le LLM retourne une réponse structurée dans un format strictement défini.
+11. Le système Python vérifie et valide cette réponse.
+12. L'information validée est transmise au jeu en utilisant les mécanismes existants.
+13. L'agent artificiel adapte son comportement en conséquence.
+14. L'interface affiche éventuellement la transcription, l'interprétation et le résultat de la commande.
+
+Exemple de commande vocale :
+
+« Pour le moment, concentre-toi sur la préparation de la soupe avec deux oignons et une tomate. »
+
+Le LLM doit comprendre l'intention, vérifier qu'elle peut être représentée par les commandes autorisées et produire les données nécessaires à l'application.
+
+Il ne doit jamais pouvoir inventer une action, un code de sous-tâche ou une recette incompatible avec le fonctionnement du jeu.
+
+Le système doit également gérer les commandes ambiguës, les transcriptions incorrectes, les demandes impossibles et les instructions qui ne correspondent pas aux capacités de l'agent.
+
+---
+
+## 5. Concevoir l'architecture complète
+
+Propose une architecture modulaire séparant clairement :
+
+- l'interface graphique et le déclenchement de l'enregistrement ;
+- la capture audio ;
+- le traitement audio ;
+- le moteur ASR ;
+- le moteur LLM ;
+- les pré-prompts ;
+- la validation des réponses ;
+- la communication avec l'application Overcooked ;
+- l'application des intentions à l'agent.
+
+Présente d'abord un schéma global du fonctionnement, puis explique le rôle de chaque composant et les échanges de données entre eux.
+
+Étudie notamment deux possibilités pour la capture audio :
+
+- capture du microphone directement depuis le navigateur avec transmission de l'audio au serveur ;
+- capture du microphone depuis un processus Python sous Linux/WSL.
+
+Compare les avantages, les limites, les contraintes de permissions et les conséquences sur le déploiement final.
+
+Choisis une architecture principale et justifie-la.
+
+Le système doit rester modulaire : il doit être possible de remplacer l'ASR ou le LLM sans devoir modifier l'ensemble de l'application.
+
+Étudie également les contraintes liées à Flask-SocketIO, Eventlet, aux tâches asynchrones et aux appels LLM potentiellement longs.
+
+Une requête ASR ou LLM ne doit jamais bloquer la boucle de jeu ni ralentir les mises à jour de l'agent.
+
+Précise comment gérer les requêtes simultanées, les délais d'attente, les erreurs, les annulations et les réponses tardives.
+
+---
+
+## 6. Choisir et installer l'ASR
+
+Étudie les solutions ASR adaptées au projet.
+
+Examine notamment :
+- faster-whisper ;
+- Whisper ;
+- les modèles Whisper de différentes tailles ;
+- les possibilités d'accélération GPU ;
+- les éventuelles solutions alternatives si elles présentent un avantage réel.
+
+L'objectif est de disposer d'une reconnaissance vocale française suffisamment précise pour comprendre des instructions de jeu.
+
+Compare les modèles selon :
+- leur précision en français ;
+- leur consommation mémoire ;
+- leur vitesse de transcription ;
+- leur consommation CPU et GPU ;
+- leurs dépendances ;
+- leur compatibilité WSL2 ;
+- leur compatibilité NVIDIA Jetson AGX Orin.
+
+Ne choisis pas automatiquement le modèle le plus volumineux.
+
+Sélectionne une configuration initiale permettant de tester rapidement le pipeline sur PC, puis explique les possibilités d'amélioration.
+
+### Installation
+
+Fournis :
+- les commandes exactes d'installation ;
+- la version de Python recommandée ;
+- les dépendances nécessaires ;
+- les commandes de vérification ;
+- les éventuelles installations système ;
+- le téléchargement des modèles ;
+- les chemins de stockage ;
+- les paramètres de transcription ;
+- un script Python complet permettant de tester l'ASR indépendamment du jeu.
+
+Explique précisément chaque commande et le résultat attendu.
+
+### Gestion du microphone
+
+Cette partie doit être particulièrement détaillée.
+
+Explique comment :
+- identifier les microphones disponibles ;
+- sélectionner explicitement le bon microphone ;
+- éviter d'utiliser accidentellement le microphone par défaut ;
+- vérifier le périphérique réellement utilisé ;
+- contrôler le volume d'entrée ;
+- régler le taux d'échantillonnage ;
+- choisir le nombre de canaux ;
+- convertir correctement les données audio au format attendu par l'ASR ;
+- détecter un microphone indisponible ;
+- gérer les enregistrements silencieux ;
+- éviter les problèmes de saturation et de bruit.
+
+Sous WSL2, explique les particularités de l'accès aux périphériques audio Windows depuis Linux.
+
+Ne suppose pas que `sounddevice` ou ALSA fonctionnera immédiatement dans WSL.
+
+Si la capture depuis le navigateur constitue une solution plus fiable, explique comment la mettre en œuvre et pourquoi.
+
+Fournis un programme de diagnostic permettant d'identifier le microphone, de réaliser un enregistrement test, de sauvegarder un fichier audio et de vérifier sa qualité avant transcription.
+
+---
+
+## 7. Choisir et installer le LLM
+
+Le LLM doit interpréter les intentions exprimées en langage naturel.
+
+Compare les possibilités suivantes :
+- Ollama et modèles locaux ;
+- modèles accessibles par API ;
+- modèles compacts adaptés à une exécution locale ;
+- modèles capables de produire des réponses structurées et contraintes.
+
+Évalue les solutions en fonction de :
+- leur capacité à comprendre le français ;
+- leur fiabilité dans l'extraction d'intentions ;
+- leur capacité à respecter un schéma JSON ;
+- leur latence ;
+- leur consommation mémoire ;
+- leur fonctionnement hors ligne ;
+- leur compatibilité avec WSL2 et Jetson AGX Orin.
+
+Distingue clairement le modèle utilisé pour le prototype PC de celui éventuellement retenu pour le déploiement final.
+
+Si une API distante est recommandée, explique les contraintes liées à Internet, aux clés API, aux coûts et à la confidentialité des données.
+
+Si un modèle local est recommandé, détaille son installation, son téléchargement, son lancement et son intégration à Python.
+
+Ne présente pas une compatibilité CUDA ou Jetson comme acquise sans vérification.
+
+---
+
+## 8. Construire le pré-prompt du LLM
+
+Cette partie est fondamentale.
+
+Le LLM ne doit pas être un assistant conversationnel généraliste.
+
+Il doit jouer exclusivement le rôle d'un interpréteur d'intentions pour un agent artificiel Overcooked.
+
+Rédige un pré-prompt complet, directement utilisable dans le programme.
+
+Ce pré-prompt doit définir :
+
+1. Le rôle du LLM.
+2. Le contexte du jeu.
+3. Les capacités réelles de l'agent.
+4. Les intentions distales autorisées.
+5. Les intentions proximales autorisées.
+6. Les correspondances entre les formulations françaises et les commandes techniques.
+7. Les règles de validation des recettes.
+8. Les règles de gestion des ambiguïtés.
+9. Les règles applicables aux instructions impossibles.
+10. Les conditions de suppression ou de remplacement d'une intention existante.
+11. Le comportement attendu lorsqu'aucune commande ne peut être extraite.
+
+Le LLM doit notamment comprendre que :
+
+- `distal` correspond à une recette cible ;
+- `proximal` correspond à une sous-tâche ;
+- `ingredient` signifie prendre et acheminer un ingrédient ;
+- `chop` signifie découper ;
+- `pot` signifie travailler sur la marmite ;
+- `serve` signifie servir une soupe.
+
+Vérifie que ces interprétations correspondent effectivement au code existant.
+
+Le pré-prompt doit interdire toute invention de commande technique.
+
+Il doit également distinguer une intention explicite d'une simple discussion sur le jeu.
+
+Exemple : « Est-ce que tu pourrais préparer une soupe ? » doit être interprété comme une instruction si le contexte le permet, tandis que « Pourquoi prépares-tu une soupe ? » est une question et non une nouvelle consigne.
+
+Fournis plusieurs exemples de conversations et leurs sorties attendues.
+
+---
+
+## 9. Définir un format de sortie strict
+
+Le LLM ne doit jamais retourner directement une phrase libre destinée à être interprétée par le code Python.
+
+Il doit produire un objet JSON conforme à un schéma défini à l'avance.
+
+Propose un schéma compatible avec les mécanismes existants.
+
+Il doit au minimum distinguer :
+
+- une intention distale ;
+- une intention proximale ;
+- l'absence de nouvelle intention ;
+- une demande ambiguë ou invalide ;
+- une demande de clarification.
+
+Examine notamment le format suivant comme point de départ, sans le considérer comme définitivement validé :
+
+{
+  "status": "ok",
+  "section": "distal",
+  "value": ["onion", "onion", "tomato"],
+  "transcription": "Prépare une soupe avec deux oignons et une tomate.",
+  "message": "Je vais cibler cette recette."
+}
+
+Un autre exemple :
+
+{
+  "status": "ok",
+  "section": "proximal",
+  "value": "chop",
+  "transcription": "Occupe-toi de découper les ingrédients.",
+  "message": "Je vais me concentrer sur la découpe."
+}
+
+Et un exemple d'ambiguïté :
+
+{
+  "status": "clarification_required",
+  "section": null,
+  "value": null,
+  "transcription": "Prépare la prochaine commande.",
+  "message": "Quelle recette souhaites-tu privilégier ?"
+}
+
+Définis précisément :
+- les champs obligatoires ;
+- les types de données ;
+- les valeurs autorisées ;
+- les champs facultatifs ;
+- les règles de validation ;
+- les erreurs possibles.
+
+Explique pourquoi une validation Python indépendante est indispensable, même lorsque le LLM reçoit des instructions strictes.
+
+Utilise de préférence Pydantic ou une solution équivalente pour valider les données.
+
+Ne laisse jamais une sortie JSON mal formée ou une réponse non conforme modifier le comportement de l'agent.
+
+Attention : la valeur `null` utilisée pour supprimer une intention existante doit être distinguée de l'absence de nouvelle commande. Une commande ambiguë ne doit pas effacer silencieusement une intention déjà active.
+
+---
+
+## 10. Intégrer le résultat dans Overcooked
+
+Cette partie doit s'appuyer sur le code réel du dépôt.
+
+Le but est de réutiliser les mécanismes déjà développés.
+
+Étudie précisément le trajet des données entre :
+- le navigateur ;
+- Socket.IO ;
+- `app.py` ;
+- `PlanningGame` ;
+- `game.py` ;
+- l'agent planificateur ;
+- `agent.py`.
+
+Propose les modifications minimales nécessaires.
+
+Explique :
+- quels fichiers doivent être modifiés ;
+- quels fichiers supplémentaires doivent être créés ;
+- quelles fonctions doivent être ajoutées ;
+- quelles fonctions existantes doivent être réutilisées ;
+- quelles données doivent être transmises ;
+- comment retrouver le bon joueur et la bonne partie ;
+- comment gérer les requêtes lorsque le joueur quitte la partie ;
+- comment éviter qu'une réponse ancienne modifie une nouvelle partie.
+
+Le système doit intégrer un bouton vocal dans l'interface graphique existante.
+
+Ce bouton doit permettre de démarrer et d'arrêter l'enregistrement.
+
+L'interface doit afficher clairement les différents états :
+- prêt ;
+- enregistrement ;
+- transcription ;
+- interprétation LLM ;
+- commande acceptée ;
+- demande de clarification ;
+- erreur.
+
+Il faut également prévoir un moyen d'annuler un enregistrement ou une commande en cours.
+
+Ne modifie pas le comportement existant des boutons d'intention distale et proximale.
+
+Si tu proposes de nouveaux événements Socket.IO, précise leurs noms, les données attendues, leur émetteur et leur récepteur.
+
+Le résultat final doit être compatible avec le fonctionnement actuel du jeu.
+
+---
+
+## 11. Organiser le développement sous WSL2
+
+Je travaille actuellement sous Windows avec WSL2.
+
+Construis une procédure d'installation complète, en partant d'un environnement propre.
+
+Précise :
+- les prérequis Windows ;
+- la distribution Linux recommandée ;
+- la version Python ;
+- les outils système ;
+- la création de l'environnement virtuel ;
+- l'installation des dépendances ;
+- la configuration des variables d'environnement ;
+- l'installation et le lancement de l'ASR ;
+- l'installation et le lancement du LLM ;
+- le lancement du jeu ;
+- le démarrage du pipeline vocal.
+
+Distingue les dépendances du jeu et celles du nouveau pipeline lorsque cette séparation est techniquement justifiée.
+
+Ne mélange pas arbitrairement les environnements Python si cela risque de créer des conflits.
+
+Propose une organisation de fichiers claire et maintenable.
+
+Fournis l'arborescence complète du projet final.
+
+Précise les chemins d'accès et les commandes à exécuter depuis les bons répertoires.
+
+---
+
+## 12. Procédure de tests progressive
+
+Le système doit être développé et validé étape par étape.
+
+Ne passe jamais à l'étape suivante sans avoir défini un test permettant de vérifier que la précédente fonctionne.
+
+Prévois au minimum les étapes suivantes :
+
+**Test 1 — Microphone**
+
+Enregistrer une phrase, vérifier le fichier audio et confirmer que le bon microphone est utilisé.
+
+**Test 2 — ASR indépendant**
+
+Transcrire plusieurs phrases françaises et vérifier la qualité des résultats.
+
+**Test 3 — LLM indépendant**
+
+Envoyer un texte au LLM et vérifier qu'il produit le JSON attendu.
+
+**Test 4 — Validation Python**
+
+Tester les réponses valides, invalides, ambiguës et mal formées.
+
+**Test 5 — Communication avec le jeu**
+
+Envoyer une intention de test sans utiliser le microphone.
+
+**Test 6 — Intégration complète**
+
+Appuyer sur le bouton vocal, parler, obtenir une transcription, interpréter l'intention et modifier effectivement le comportement de l'agent.
+
+**Test 7 — Robustesse**
+
+Tester les interruptions, les erreurs de microphone, les erreurs réseau, les délais du LLM, les commandes simultanées et les déconnexions.
+
+Pour chaque test, fournis :
+- l'objectif ;
+- le code nécessaire ;
+- la commande d'exécution ;
+- le résultat attendu ;
+- les erreurs fréquentes ;
+- les moyens de diagnostic.
+
+Prévois également des tests automatisés avec pytest pour les fonctions de validation et de conversion des intentions.
+
+---
+
+## 13. Préparer le transfert vers NVIDIA Jetson AGX Orin
+
+L'objectif final est de pouvoir transférer le projet fonctionnel depuis le PC vers un Jetson AGX Orin à l'aide d'un disque dur externe.
+
+Je souhaite pouvoir retrouver sur le Jetson un projet complet, organisé et éditable, et pas simplement un exécutable ou une application compilée.
+
+Le transfert doit préserver :
+- le code source du jeu ;
+- les nouveaux fichiers du pipeline ;
+- les pré-prompts ;
+- les configurations ;
+- les scripts de lancement ;
+- les fichiers de dépendances ;
+- les tests ;
+- la documentation ;
+- les éventuels modèles locaux si leur transfert est préférable à un nouveau téléchargement.
+
+Explique ce qu'il faut copier et ce qu'il faut reconstruire sur le Jetson.
+
+Ne recommande pas de copier aveuglément un environnement virtuel Python créé sous WSL vers ARM64 : explique pourquoi les environnements et certaines bibliothèques binaires doivent être réinstallés sur la machine cible.
+
+Étudie les contraintes spécifiques de :
+- l'architecture ARM64 ;
+- Ubuntu et JetPack ;
+- CUDA ;
+- cuDNN ;
+- PyTorch ;
+- CTranslate2 ;
+- faster-whisper ;
+- Ollama ou les autres solutions LLM retenues ;
+- la gestion des périphériques audio.
+
+Vérifie la compatibilité des versions retenues avec la génération exacte du Jetson AGX Orin et la version de JetPack visée.
+
+Ne propose pas de commande d'installation GPU générique sans vérifier qu'elle fonctionne sur cette plateforme.
+
+Détaille :
+1. La préparation du PC.
+2. L'organisation du dossier à transférer.
+3. La préparation du disque dur.
+4. Le transfert des fichiers.
+5. L'installation du système sur le Jetson.
+6. La reconstruction de l'environnement Python.
+7. L'installation des moteurs ASR et LLM.
+8. La configuration du microphone.
+9. Les tests indépendants.
+10. Le lancement du jeu et du pipeline.
+11. Les moyens de mettre à jour le code après le transfert.
+
+Prévois une séparation entre les fichiers sources, les modèles téléchargés, les fichiers de configuration et les données temporaires.
+
+Le code doit rester modifiable directement depuis le Jetson.
+
+---
+
+## 14. Performance et optimisation
+
+Évalue les principaux goulots d'étranglement :
+
+- durée d'enregistrement ;
+- latence de transcription ;
+- temps de réponse du LLM ;
+- temps de validation ;
+- transmission Socket.IO ;
+- délai avant la prise en compte de l'intention par l'agent.
+
+Explique comment mesurer chaque étape indépendamment.
+
+Propose des améliorations concrètes :
+- réduction de la latence ASR ;
+- choix du modèle ;
+- optimisation du décodage ;
+- limitation de la taille des prompts ;
+- réduction des appels LLM inutiles ;
+- gestion asynchrone ;
+- chargement persistant des modèles ;
+- gestion des ressources GPU et RAM.
+
+Distingue les optimisations nécessaires au fonctionnement des optimisations facultatives.
+
+---
+
+## 15. Sécurité, fiabilité et traçabilité
+
+Prévois :
+- une gestion sécurisée des clés API ;
+- l'externalisation des paramètres sensibles dans des variables d'environnement ;
+- une validation stricte des réponses du LLM ;
+- des limites de taille des enregistrements ;
+- des délais d'attente ;
+- une gestion des exceptions ;
+- des journaux techniques ;
+- la suppression éventuelle des fichiers audio temporaires ;
+- la traçabilité des commandes acceptées et refusées.
+
+Une instruction vocale ne doit jamais permettre au LLM d'exécuter du code Python arbitraire ou de modifier directement les fichiers de l'application.
+
+Le LLM doit uniquement retourner des données structurées parmi les commandes explicitement autorisées.
+
+---
+
+## 16. Documentation et actualité technique
+
+Tu dois utiliser les documentations officielles les plus récentes au moment de la rédaction.
+
+Privilégie :
+- la documentation officielle de Whisper et faster-whisper ;
+- la documentation officielle d'Ollama si cette solution est retenue ;
+- la documentation des modèles sélectionnés ;
+- la documentation Flask-SocketIO ;
+- la documentation Python ;
+- la documentation NVIDIA Jetson et JetPack ;
+- les documentations officielles des bibliothèques audio.
+
+Vérifie les versions, les commandes, les compatibilités et les éventuelles modifications récentes.
+
+Indique les versions précises utilisées dans le tutoriel.
+
+Associe les références aux affirmations techniques qu'elles justifient.
+
+N'invente aucune fonctionnalité, aucun paramètre de configuration, aucune commande d'installation et aucune compatibilité matérielle.
+
+---
+
+## 17. Format obligatoire du rendu
+
+Le résultat doit prendre la forme d'un tutoriel technique complet, rédigé en français.
+
+Organise-le dans un ordre chronologique cohérent, depuis l'environnement vierge sous WSL jusqu'au fonctionnement complet sur Jetson AGX Orin.
+
+Chaque grande étape doit contenir :
+
+1. Son objectif.
+2. Son principe de fonctionnement.
+3. Les choix techniques et leur justification.
+4. Les prérequis.
+5. Les commandes exactes.
+6. Les fichiers à créer ou modifier.
+7. Le code complet lorsque nécessaire.
+8. Une explication détaillée du code.
+9. La procédure de test.
+10. Les résultats attendus.
+11. Les problèmes possibles et leurs solutions.
+12. Les critères permettant de passer à l'étape suivante.
+
+Pour chaque fichier créé ou modifié, donne son chemin exact et son contenu complet lorsqu'il s'agit d'un nouveau fichier ou d'une modification nécessaire à la compréhension et à la reproduction du tutoriel.
+
+Ne remplace jamais un bloc de code indispensable par une indication telle que « ajoute ici le code nécessaire ».
+
+Les exemples doivent être cohérents entre eux : noms de fonctions, événements Socket.IO, formats JSON, chemins, variables d'environnement et paramètres doivent rester identiques dans toutes les parties du tutoriel.
+
+Ne propose pas plusieurs architectures concurrentes sans aboutir à une architecture principale clairement choisie.
+
+### Règle de priorité absolue
+
+La priorité est d'obtenir une première version réellement fonctionnelle sous WSL2, en réutilisant le code Overcooked existant, avant de chercher à optimiser le système pour le Jetson.
+
+Le transfert vers l'AGX Orin doit être prévu dès la conception, mais ne doit pas compliquer inutilement le premier prototype.
+
+Le résultat attendu n'est pas une démonstration théorique : c'est un projet logiciel reproductible, testable, documenté et intégralement modifiable sur les deux environnements.
+
+Commence par l'audit du dépôt et la présentation de l'architecture retenue. Ensuite, rédige le tutoriel dans son ordre chronologique, sans sauter les étapes intermédiaires.

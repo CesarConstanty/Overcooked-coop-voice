@@ -114,3 +114,5 @@ Définit le nombre d'intéraction avec la table à découper nécessaires à la 
 "cutting_board_symbol" : "C",
 Force la condition l'ingrédient est coupé pour être placé dans la marmitte =
 "Human_forced_cutting" : true
+commande vocale joueur vers IA, exige "bidirectionnelle" : true (cf. pipeline_vocal.md) =
+"voice" : {"enabled" : true, "rules_first" : true, "max_record_s" : 8, "hotkey" : "v"},

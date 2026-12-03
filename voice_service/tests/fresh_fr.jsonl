@@ -1,0 +1,40 @@
+{"text": "Lance-toi sur la grande soupe aux oignons", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "onion", "onion"]}], "src": "fresh"}
+{"text": "Est-ce que tu veux bien faire la mixte aux oignons ?", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "onion", "tomato"]}], "src": "fresh"}
+{"text": "Va pour une petite à l'oignon", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion"]}], "src": "fresh"}
+{"text": "Il me faudrait une soupe avec un oignon et deux tomates", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "tomato", "tomato"]}], "src": "fresh"}
+{"text": "On attaque la mixte", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "tomato"]}], "src": "fresh"}
+{"text": "Tu peux te mettre sur la soupe aux tomates ?", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["tomato", "tomato"]}], "src": "fresh"}
+{"text": "Fais plutôt deux oignons", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "onion"]}], "src": "fresh"}
+{"text": "Tu t'occupes de la petite soupe tomate", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["tomato"]}], "src": "fresh"}
+{"text": "Moi je fais la grande aux oignons", "status": "accepted", "commands": [{"section": "distal", "action": "avoid", "recipe": ["onion", "onion", "onion"]}], "src": "fresh"}
+{"text": "Je me charge de la mixte aux tomates", "status": "accepted", "commands": [{"section": "distal", "action": "avoid", "recipe": ["onion", "tomato", "tomato"]}], "src": "fresh"}
+{"text": "Je pars sur la soupe aux oignons", "status": "accepted", "commands": [{"section": "distal", "action": "avoid", "recipe": ["onion", "onion"]}], "src": "fresh"}
+{"text": "Moi la petite à l'oignon, toi la mixte", "status": "accepted", "commands": [{"section": "distal", "action": "avoid", "recipe": ["onion"]}, {"section": "distal", "action": "set", "recipe": ["onion", "tomato"]}], "src": "fresh"}
+{"text": "Tu peux aller me chercher des ingrédients ?", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient"]}], "src": "fresh"}
+{"text": "Apporte-moi un oignon", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient"], "ingredients": ["onion"]}], "src": "fresh"}
+{"text": "Il faut couper les tomates", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["chop"]}], "src": "fresh"}
+{"text": "Mets les ingrédients dans la marmite", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["pot"]}], "src": "fresh"}
+{"text": "Lance la marmite", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["pot"]}], "src": "fresh"}
+{"text": "Apporte la soupe au client", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["serve"]}], "src": "fresh"}
+{"text": "Envoie les plats", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["serve"]}], "src": "fresh"}
+{"text": "Bon, occupe-toi des tomates", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient"], "ingredients": ["tomato"]}], "src": "fresh"}
+{"text": "Va chercher un oignon et coupe-le", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient", "chop"], "ingredients": ["onion"]}], "src": "fresh"}
+{"text": "Coupe les oignons puis mets-les à cuire", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["chop", "pot"]}], "src": "fresh"}
+{"text": "Reste sur la découpe", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["chop"]}], "src": "fresh"}
+{"text": "Je vais chercher les ingrédients", "status": "accepted", "commands": [{"section": "proximal", "action": "avoid", "subtasks": ["ingredient"]}], "src": "fresh"}
+{"text": "C'est moi qui sers", "status": "accepted", "commands": [{"section": "proximal", "action": "avoid", "subtasks": ["serve"]}], "src": "fresh"}
+{"text": "Moi je coupe et je mets dans la marmite", "status": "accepted", "commands": [{"section": "proximal", "action": "avoid", "subtasks": ["chop", "pot"]}], "src": "fresh"}
+{"text": "Je vais chercher les oignons", "status": "accepted", "commands": [{"section": "proximal", "action": "avoid", "ingredients": ["onion"]}], "src": "fresh"}
+{"text": "Je coupe et toi tu sers", "status": "accepted", "commands": [{"section": "proximal", "action": "avoid", "subtasks": ["chop"]}, {"section": "proximal", "action": "set", "subtasks": ["serve"]}], "src": "fresh"}
+{"text": "Fais à ton idée", "status": "accepted", "commands": [{"section": "distal", "action": "clear"}, {"section": "proximal", "action": "clear"}], "src": "fresh"}
+{"text": "Oublie la recette", "status": "accepted", "commands": [{"section": "distal", "action": "clear"}], "src": "fresh"}
+{"text": "Passe à la suivante", "status": "accepted", "commands": [{"section": "distal", "action": "other"}, {"section": "proximal", "action": "clear"}], "src": "fresh"}
+{"text": "Tu peux arrêter de couper", "status": "accepted", "commands": [{"section": "proximal", "action": "clear"}], "src": "fresh", "context": {"current_subtasks": ["chop"]}}
+{"text": "Arrête de servir et coupe les légumes", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["chop"]}], "src": "fresh", "context": {"current_subtasks": ["serve"]}}
+{"text": "Tu travailles bien", "status": "no_command", "commands": [], "src": "fresh"}
+{"text": "Attention derrière toi", "status": "no_command", "commands": [], "src": "fresh"}
+{"text": "Il y a plus de tomates", "status": "no_command", "commands": [], "src": "fresh"}
+{"text": "T'es prêt ?", "status": "no_command", "commands": [], "src": "fresh"}
+{"text": "La marmite est pleine", "status": "no_command", "commands": [], "src": "fresh"}
+{"text": "Je suis perdu", "status": "no_command", "commands": [], "src": "fresh"}
+{"text": "Fais une soupe", "status": "clarification_required", "commands": [], "src": "fresh"}

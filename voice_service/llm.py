@@ -1,0 +1,109 @@
+"""Moteurs LLM interchangeables. Contrat : `complete(system, user) -> (texte, métriques)`."""
+import httpx
+
+from .schema import llm_json_schema
+
+
+class LlmError(Exception):
+    """LLM injoignable, trop lent ou en erreur. Ne modifie jamais l'état du jeu."""
+
+
+class OllamaEngine:
+    def __init__(self, settings):
+        self.s = settings
+        # La fermeture de la connexion (délai dépassé) interrompt la génération côté Ollama.
+        self._client = httpx.Client(base_url=settings.ollama_url, trust_env=False,
+                                    timeout=httpx.Timeout(settings.llm_timeout_s, connect=2))
+
+    @staticmethod
+    def _render(system, user, complete):
+        """Gabarit ChatML (famille Qwen), réflexion coupée. Incomplet : s'arrête à la partie fixe."""
+        text = "<|im_start|>system\n" + system.strip() + "<|im_end|>\n<|im_start|>user\n" + user
+        return text + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" if complete else text
+
+    def _generate(self, system, user, timeout_s, num_predict, constrained):
+        payload = {"model": self.s.llm_model, "stream": False, "keep_alive": -1}
+        chatml = self.s.llm_template == "chatml"
+        if chatml:
+            # `raw` : il faut maîtriser le prompt au jeton près, voir prime().
+            path = "/api/generate"
+            payload.update(raw=True, prompt=self._render(system, user, complete=constrained))
+        else:
+            # Gabarit d'Ollama : convient à n'importe quel modèle, mais sans point de sauvegarde.
+            path = "/api/chat"
+            payload.update(think=False, messages=[{"role": "system", "content": system},
+                                                  {"role": "user", "content": user}])
+        payload.update({
+            # Les pénalités livrées avec le modèle (presence_penalty 1.5) sont faites pour la conversation.
+            "options": {"temperature": 0, "seed": 0, "presence_penalty": 0, "repeat_penalty": 1,
+                        "num_ctx": self.s.llm_num_ctx, "num_predict": num_predict,
+                        "num_thread": self.s.llm_threads},
+        })
+        if constrained and self.s.llm_use_format:
+            payload["format"] = llm_json_schema()
+        kwargs = {} if timeout_s is None else {"timeout": httpx.Timeout(timeout_s, connect=2)}
+        try:
+            r = self._client.post(path, json=payload, **kwargs)
+            r.raise_for_status()
+            data = r.json()
+            content = data["response"] if chatml else data["message"]["content"]
+        except httpx.TimeoutException as exc:
+            raise LlmError("timeout") from exc
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            raise LlmError("unavailable: %s" % type(exc).__name__) from exc
+        ms = lambda key: round(data.get(key, 0) / 1e6)
+        return content, {
+            "total_ms": ms("total_duration"), "load_ms": ms("load_duration"),
+            "prompt_tokens": data.get("prompt_eval_count"), "prompt_ms": ms("prompt_eval_duration"),
+            "out_tokens": data.get("eval_count"), "out_ms": ms("eval_duration"),
+        }
+
+    def prime(self, system, user_prefix, timeout_s=300):
+        """Lit la partie fixe du prompt une fois pour toutes.
+
+        Qwen3.5 est une architecture récurrente : llama.cpp ne sait reprendre qu'à un point de
+        sauvegarde, posé en fin de prompt. Sans cet appel, qui en pose un juste avant la phrase,
+        environ 500 jetons sont relus à chaque requête (25 s au lieu de 1,5 s, mesuré).
+        """
+        return self._generate(system, user_prefix, timeout_s, 1, False)[1]
+
+    def complete(self, system, user, timeout_s=None):
+        return self._generate(system, user, timeout_s, 40, True)
+
+    def available(self):
+        """True si Ollama répond et possède le modèle."""
+        try:
+            r = self._client.get("/api/tags", timeout=2)
+            r.raise_for_status()
+            names = {m.get("name") for m in r.json().get("models", [])}
+        except (httpx.HTTPError, ValueError):
+            return False
+        return self.s.llm_model in names or self.s.llm_model + ":latest" in names
+
+
+class FakeLlm:
+    """Moteur de test : réponse fixe, fonction, ou exception."""
+
+    def __init__(self, reply='["rien"]'):
+        self.reply, self.calls = reply, []
+
+    def complete(self, system, user, timeout_s=None):
+        self.calls.append((system, user))
+        reply = self.reply(user) if callable(self.reply) else self.reply
+        if isinstance(reply, Exception):
+            raise reply
+        return reply, {}
+
+    def prime(self, *args):
+        return {}
+
+    def available(self):
+        return True
+
+
+def build_llm(settings):
+    if settings.llm_engine == "ollama":
+        return OllamaEngine(settings)
+    if settings.llm_engine == "fake":
+        return FakeLlm()
+    raise ValueError("VOICE_LLM_ENGINE inconnu : %r" % settings.llm_engine)

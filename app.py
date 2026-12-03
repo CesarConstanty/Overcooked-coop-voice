@@ -36,6 +36,7 @@ from sqlalchemy import JSON
 from game import OvercookedGame, OvercookedTutorial, Game, OvercookedPsiturk, PlanningGame
 import game
 from page_tracker import PageTracker
+from voice_bridge import MAX_AUDIO_BYTES, REQUEST_ID, VoiceBridge
 
 # Thoughts -- where I'll log potential issues/ideas as they come up
 # Should make game driver code more error robust -- if overcooked randomlly errors we should catch it and report it to user
@@ -2605,6 +2606,71 @@ def on_player_intention(data):
         return
 
     game.set_player_intention(data.get('section'), data.get('value'))
+
+
+#################
+# Commande vocale
+#################
+
+def _voice_send(uid, event, payload):
+    """Émet vers le socket propriétaire de la partie (jamais vers un onglet périmé)."""
+    sid = USER_ACTIVE_SID.get(uid)
+    if sid:
+        socketio.emit(event, payload, room=sid)
+
+
+VOICE = VoiceBridge(get_game=get_curr_game, send=_voice_send)
+
+
+def _voice_game():
+    """(uid, partie) si la commande vocale est active pour la partie en cours, sinon (uid, None)."""
+    user = get_current_user()
+    if user is None:
+        return None, None
+    game = get_curr_game(user.uid)
+    if not isinstance(game, PlanningGame) or not game.voice_enabled():
+        return user.uid, None
+    return user.uid, game
+
+
+@app.route('/voice/health')
+def voice_health():
+    user = get_current_user()
+    config = (user.config or {}) if user is not None else {}
+    if not (config.get('bidirectionnelle') and (config.get('voice') or {}).get('enabled')):
+        return jsonify(enabled=False)
+    return jsonify(enabled=True, **VOICE.health())
+
+
+@app.route('/voice/submit', methods=['POST'])
+def voice_submit():
+    """Reçoit un enregistrement. HTTP et non Socket.IO : un message trop gros fermerait le socket de
+    jeu, donc interromprait l'essai. La réponse arrive ensuite par `voice_result`."""
+    uid, game = _voice_game()
+    if uid is None:
+        return jsonify(error='no_user'), 403
+    request_id = request.headers.get('X-Voice-Request-Id', '')
+    if not REQUEST_ID.match(request_id):        # en-tête non standard : bloque aussi l'appel par un site tiers
+        return jsonify(error='bad_request'), 400
+    if game is None or not game._is_active:
+        return jsonify(error='no_game'), 409
+    size = request.content_length
+    if not size:
+        return jsonify(error='empty'), 411
+    if size > MAX_AUDIO_BYTES:
+        return jsonify(error='too_long'), 413
+    audio = request.get_data(cache=False)
+    if not VOICE.begin(uid, request_id):
+        return jsonify(error='busy'), 503
+    socketio.start_background_task(VOICE.run, uid, request_id, game, game.trial_id, audio)
+    return jsonify(request_id=request_id), 202
+
+
+@socketio.on('voice_cancel')
+def on_voice_cancel(data):
+    user = get_current_user()
+    if user is not None:
+        VOICE.cancel(user.uid, (data or {}).get('request_id') if isinstance(data, dict) else None)
 
 
 @socketio.on('connect') # est déclenché à chaque fois qu'un client se connect au serveur via Socket.IO

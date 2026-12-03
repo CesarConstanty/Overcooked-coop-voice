@@ -1,0 +1,11 @@
+{"text": "Apporte l'assiette pour servir la soupe", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["serve"]}], "src": "heldout"}
+{"text": "Apporte les tomates", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient"], "ingredients": ["tomato"]}], "src": "heldout"}
+{"text": "Je fais une soupe mixte", "status": "accepted", "commands": [{"section": "distal", "action": "avoid", "recipe": ["onion", "tomato"]}], "src": "heldout"}
+{"text": "Je prépare une petite soupe à l'oignon", "status": "accepted", "commands": [{"section": "distal", "action": "avoid", "recipe": ["onion"]}], "src": "heldout"}
+{"text": "Occupe-toi des oignons", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient"], "ingredients": ["onion"]}], "src": "heldout"}
+{"text": "Prends les oignons et occupe-toi de les couper", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient", "chop"], "ingredients": ["onion"]}], "src": "heldout"}
+{"text": "Ramène une assiette avant de servir", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["serve"]}], "src": "heldout"}
+{"text": "Tu fais une petite soupe à la tomate", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["tomato"]}], "src": "heldout"}
+{"text": "Tu prépares une grande soupe à l'oignon", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "onion", "onion"]}], "src": "heldout"}
+{"text": "Tu prépares une soupe mixte aux oignons", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "onion", "tomato"]}], "src": "heldout"}
+{"text": "Va chercher les tomates", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient"], "ingredients": ["tomato"]}], "src": "heldout"}

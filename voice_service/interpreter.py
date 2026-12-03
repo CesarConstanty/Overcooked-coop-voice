@@ -1,0 +1,145 @@
+"""Phrase -> commandes canoniques : règles, puis LLM, puis décision de faisabilité en Python."""
+import json
+import re
+import time
+from collections import Counter
+from pathlib import Path
+
+from . import rules
+from .llm import LlmError
+from .schema import InterpretResponse, LlmOutput, OutCommand, parse_llm_output
+
+SYSTEM_PROMPT = (Path(__file__).parent / "prompts" / "system_fr.txt").read_text(encoding="utf-8")
+
+USER_PREFIX = "Phrase :"       # fin de la partie fixe du prompt, lue une seule fois (cf. OllamaEngine)
+
+SUBTASK_FR = {"ingredient": "apporter les ingrédients", "chop": "découper",
+              "pot": "gérer la marmite", "serve": "servir"}
+
+INGREDIENT_FR = {"onion": "les oignons", "tomato": "les tomates"}
+
+MESSAGES = {
+    "no_command": "Pas de consigne détectée.",
+    "clarify": "Je n'ai pas compris quelle recette ou quelle étape tu veux.",
+    "invalid_output": "Je n'ai pas réussi à interpréter la phrase, peux-tu reformuler ?",
+    "timeout": "J'ai mis trop de temps à comprendre, peux-tu répéter plus simplement ?",
+    "unavailable": "L'interprétation est indisponible. Utilise les boutons.",
+    "empty": "Je n'ai rien entendu.",
+}
+
+
+def recipe_fr(ingredients):
+    c = Counter(ingredients)
+    parts = []
+    if c["onion"]:
+        parts.append("%d oignon%s" % (c["onion"], "s" if c["onion"] > 1 else ""))
+    if c["tomato"]:
+        parts.append("%d tomate%s" % (c["tomato"], "s" if c["tomato"] > 1 else ""))
+    return " et ".join(parts)
+
+
+def build_user_message(text):
+    """Seule partie variable du prompt. Le contexte de jeu n'y figure pas : le LLM extrait, Python
+    vérifie. La phrase est sérialisée en JSON et privée des marqueurs de gabarit : une donnée."""
+    return USER_PREFIX + " " + json.dumps(text.replace("<|", "").replace("|>", ""), ensure_ascii=False)
+
+
+def grounded(output, text):
+    """Faux si le LLM a inventé : une recette alors que la phrase n'en nomme aucune, ou « le joueur
+    s'en charge » alors qu'elle ne dit ni « je » ni « moi »."""
+    norm = rules.normalize(text)
+    if any(c.section == "distal" and c.action in ("set", "avoid") for c in output.commands):
+        if not re.search(r"\b(oign|ogn|tomat|mixt)", norm):
+            return False
+    return (not any(c.action == "avoid" for c in output.commands)
+            or bool(re.search(r"\b(je|j|moi|nous)\b", norm)))
+
+
+def resolve(output, context):
+    """Tout ou rien : une commande infaisable fait rejeter l'ensemble, rien n'est appliqué."""
+    if output.intent == "none":
+        return InterpretResponse(status="no_command", reason="no_command", message=MESSAGES["no_command"])
+    if output.intent == "clarify":
+        return InterpretResponse(status="clarification_required", reason="clarify",
+                                 message=MESSAGES["clarify"])
+
+    def rejected(reason, message):
+        return InterpretResponse(status="rejected", reason=reason, message=message)
+
+    resolved, said = [], []
+    for c in output.commands:
+        out = OutCommand(section=c.section, action=c.action)
+        if c.action == "clear" and c.subtasks:
+            stopped = [s for s in context.current_subtasks if s in c.subtasks]
+            if not stopped:
+                continue                          # « arrête de servir » : il ne le fait pas
+            kept = [s for s in SUBTASK_FR if s in context.current_subtasks and s not in stopped]
+            if kept:
+                out.action, out.subtasks = "set", kept
+                out.ingredients = sorted(context.current_ingredients) if "ingredient" in kept else []
+            said.append("j'arrête de " + " et ".join(SUBTASK_FR[s] for s in stopped))
+        elif c.action == "clear":
+            said.append("recette libre" if c.section == "distal" else "étape libre")
+        elif c.action == "other":
+            said.append("je choisis une autre recette")
+        elif c.section == "distal":
+            wanted = ["onion"] * c.onions + ["tomato"] * c.tomatoes
+            order = next((o for o in context.orders if Counter(o) == Counter(wanted)), None)
+            if order is None:
+                return rejected("recipe_not_ordered",
+                                "La soupe %s n'est pas dans les commandes." % recipe_fr(wanted))
+            # Ordre des ingrédients du jeu : celui que comparent les boutons.
+            out.recipe = list(order)
+            said.append(("soupe %s" if c.action == "set" else "je te laisse la soupe %s") % recipe_fr(order))
+        else:
+            missing = [t for t in c.subtasks if t not in context.subtasks]
+            if missing:
+                return rejected("subtask_unavailable",
+                                "Personne ne peut %s dans cette partie." % SUBTASK_FR[missing[0]]
+                                if c.action == "avoid" else
+                                "Je ne peux pas %s dans cette partie." % SUBTASK_FR[missing[0]])
+            if c.action == "avoid" and c.subtasks and set(context.subtasks) <= set(c.subtasks):
+                return rejected("nothing_left", "Il ne me resterait plus rien à faire.")
+            # Ordre du pipeline, pas celui de la phrase : résultat stable pour l'analyse.
+            out.subtasks = [t for t in SUBTASK_FR if t in c.subtasks]
+            out.ingredients = sorted(c.ingredients)
+            parts = [SUBTASK_FR[t] for t in out.subtasks]
+            names = " et ".join(INGREDIENT_FR[i] for i in out.ingredients)
+            if c.action == "set":
+                said.append(" et ".join(parts) + (" (%s)" % names if names else ""))
+            else:
+                said.append("je te laisse " + " et ".join(parts + ([names] if names else [])))
+        resolved.append(out)
+    if not resolved:
+        return InterpretResponse(status="no_command", reason="no_command", message=MESSAGES["no_command"])
+    return InterpretResponse(status="accepted", commands=resolved, reason="ok",
+                             message="Compris : %s." % ", ".join(said))
+
+
+def interpret(text, context, llm, rules_first=True, timeout_s=None):
+    start = time.perf_counter()
+    text = (text or "").strip()
+    if not text:
+        return InterpretResponse(status="no_command", reason="empty", message=MESSAGES["empty"])
+
+    output = rules.match(text) if rules_first or rules.is_open_question(text) else None
+    source, raw, metrics = "rules", None, {}
+    if output is None:
+        source = "llm"
+        try:
+            raw, metrics = llm.complete(SYSTEM_PROMPT, build_user_message(text), timeout_s)
+            output = parse_llm_output(raw)
+            if not grounded(output, text):
+                output = LlmOutput(intent="clarify", commands=[])
+        except LlmError as exc:
+            reason = "timeout" if str(exc) == "timeout" else "unavailable"
+            response = InterpretResponse(status="error", reason=reason, message=MESSAGES[reason])
+        except ValueError:
+            response = InterpretResponse(status="error", reason="invalid_output",
+                                         message=MESSAGES["invalid_output"])
+    if output is not None:
+        response = resolve(output, context)
+    response.source = source
+    response.llm_raw = raw
+    response.timings_ms = {"interpret": round((time.perf_counter() - start) * 1000), **metrics}
+    return response

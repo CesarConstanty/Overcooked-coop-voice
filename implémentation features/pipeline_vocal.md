@@ -1,0 +1,201 @@
+# Commande vocale : parler à l'agent
+
+Le joueur parle, l'agent adapte ce qu'il fait. La voix produit **les mêmes consignes que les
+boutons** de l'option `bidirectionnelle`, et les boutons restent toujours utilisables.
+
+```
+Navigateur (voice.js)                          ▲ voice_status / voice_result (Socket.IO)
+   │ POST /voice/submit (audio, ≤ 512 Ko)      │
+   ▼                                           │
+Jeu : app.py + voice_bridge.py ────────────────┘     venv « overcooked »
+   │ HTTP 127.0.0.1:5055
+   ▼
+voice_service : Whisper small → règles → LLM         venv « overcooked-voice »
+   │ HTTP 127.0.0.1:11434
+   ▼
+Ollama : qwen3.5:4b
+```
+
+Principe : **le LLM dit ce qui a été demandé, Python décide si c'est possible.** Une sortie hors
+format, une question, une recette absente des commandes ou une réponse arrivée trop tard ne change
+rien au comportement de l'agent.
+
+## 1. Lancer
+
+Trois terminaux, dans cet ordre, depuis la racine du dépôt :
+
+```bash
+# 1. Ollama
+OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS=/home/cesar/environnements/ollama/models \
+OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NO_CLOUD=1 \
+nice -n 10 /home/cesar/environnements/ollama/bin/ollama serve
+
+# 2. Service vocal : attendre la ligne « LLM prêt » (une à deux minutes au premier lancement)
+VOICE_ASR_MODEL=/home/cesar/environnements/overcooked-voice/models/faster-whisper-small \
+/home/cesar/environnements/overcooked-voice/bin/python -m voice_service.server
+
+# 3. Jeu, comme d'habitude
+/home/cesar/environnements/overcooked/bin/python app.py
+```
+
+Puis `http://localhost:5000/?TEST_UID=<nouveau>&CONFIG=dev`. La configuration est copiée en base à la
+première connexion : **prendre un nouvel identifiant après chaque changement de `config.json`**.
+
+Avant « Start Game », cliquer sur « Tester le micro » : la barre doit bouger. En jeu, la touche `V` (ou le
+bouton) démarre puis termine l'enregistrement, `Échap` annule. Le micro est coupé entre deux phrases.
+
+Si le service vocal ou Ollama ne tourne pas, la partie se joue normalement aux boutons.
+
+## 2. Activer dans la configuration
+
+```json
+"bidirectionnelle" : true,
+"voice" : {"enabled" : true, "rules_first" : true, "max_record_s" : 8, "hotkey" : "v"}
+```
+
+| Clé | Effet |
+|---|---|
+| `enabled` | clé `voice` absente ou `false` = aucune commande vocale, rien d'affiché |
+| `rules_first` | `true` : les phrases simples sont comprises sans LLM (plus rapide) ; `false` : tout passe par le LLM |
+| `max_record_s` | arrêt automatique de l'enregistrement, 12 s au plus |
+| `hotkey` | touche d'enregistrement |
+
+La découpe suit `cutting_enabled` : si elle est désactivée, l'étape « couper » est refusée à la voix et son
+bouton est masqué. `GreedyCoop` n'applique ni la voix ni les boutons quand sa couche coopérative est active.
+
+## 3. Ce que l'agent comprend
+
+| Le joueur dit | Code | Effet |
+|---|---|---|
+| « fais la mixte aux oignons » | `faire 2o1t` | l'agent vise cette recette |
+| « va couper », « coupe puis sers » | `faire couper`, `faire servir` | l'agent se limite à ces étapes (plusieurs possibles) |
+| « apporte les tomates » | `faire apporter tomate` | il n'apporte que cet ingrédient |
+| « je fais la petite », « je m'occupe du service » | `laisser 1o`, `laisser servir` | l'agent laisse cela au joueur |
+| « arrête de couper » | `arreter couper` | il cesse cette étape |
+| « fais la prochaine tout seul » | `faire autre` | il choisit lui-même, sauf la recette en cours |
+| « fais comme tu veux » | `libre recette`, `libre etape` | il redevient libre |
+| question, remarque | `rien` | aucun effet |
+| « prépare une soupe » | `flou` | on demande de préciser |
+
+Lexique : petite = 1 ingrédient, « aux oignons / aux tomates » = 2, grande = 3, mixte = 1 + 1,
+mixte aux oignons = 2 oignons + 1 tomate, mixte aux tomates = 1 oignon + 2 tomates.
+
+Durée des consignes : une recette demandée reste en vigueur jusqu'à ce qu'elle disparaisse de la liste des
+commandes (livrée ou expirée), comme avec les boutons ; une recette laissée au joueur redevient libre une fois
+servie ; l'exclusion de `faire autre` tombe à la prochaine soupe servie ou à la prochaine consigne de recette.
+Une étape reste en vigueur jusqu'à une nouvelle consigne. Tout est remis à zéro à chaque essai.
+
+### Changer les règles de communication
+
+Tout se règle dans [system_fr.txt](../voice_service/prompts/system_fr.txt) (définitions + exemples), puis :
+
+1. ne pas y recopier une phrase de test (un test automatique le vérifie) ;
+2. redémarrer le service vocal ;
+3. relancer le banc d'essai (§ 6) et comparer.
+
+Ajouter un **nouveau code** demande aussi de modifier [schema.py](../voice_service/schema.py) et, si
+l'effet est nouveau, [player_directives.py](../player_directives.py).
+
+## 4. Changer de modèle
+
+Variables d'environnement du service vocal :
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `VOICE_LLM_MODEL` | `qwen3.5:4b` | modèle Ollama (`ollama pull <nom>` d'abord) |
+| `VOICE_LLM_TEMPLATE` | `chatml` | **mettre `auto` pour tout modèle hors famille Qwen** |
+| `VOICE_LLM_USE_FORMAT` | `1` | `0` si le moteur ignore le schéma JSON |
+| `VOICE_LLM_THREADS`, `VOICE_LLM_TIMEOUT_S` | `3`, `10` | cœurs, délai maximal |
+| `OLLAMA_URL` | `http://127.0.0.1:11434` | adresse d'Ollama |
+| `VOICE_ASR_MODEL` | `small` | nom faster-whisper, ou dossier d'un modèle déjà téléchargé |
+| `VOICE_ASR_DEVICE`, `VOICE_ASR_COMPUTE` | `cpu`, `int8` | `cuda` et `float16` sur GPU |
+| `VOICE_ASR_THREADS`, `VOICE_ASR_BEAM` | `3`, `1` | vitesse ou précision |
+| `VOICE_HOST`, `VOICE_PORT` | `127.0.0.1`, `5055` | écoute ; garder la boucle locale (pas d'authentification) |
+
+Côté jeu : `VOICE_SERVICE_URL` (défaut `http://127.0.0.1:5055`).
+
+Le service lit une seule fois la partie fixe du prompt, au démarrage. Sans cela, chaque phrase prenait
+25 s au lieu d'1,5 s sur cette machine. Avec `auto`, ce gain n'est pas garanti : mesurer avant usage.
+
+## 5. Données enregistrées
+
+Deux clés ajoutées au JSON de chaque essai (rien n'est retiré ni renommé) :
+
+- `player_intentions` : chaque consigne appliquée, **boutons et voix** (`source`), avec son instant ;
+- `voice_events` : chaque demande vocale, acceptée ou non : transcription, codes du LLM, motif, durées.
+
+L'audio n'est jamais écrit sur disque ; **les transcriptions, si**. La page de consentement `index.html`
+n'en parle pas : **texte à compléter et à faire valider avant de vrais participants.**
+
+## 6. Vérifier
+
+```bash
+# Tests du jeu, puis du service
+/home/cesar/environnements/overcooked/bin/python -m pytest -q -p no:cacheprovider tests
+/home/cesar/environnements/overcooked-voice/bin/python -m pytest -q voice_service/tests
+
+# Exactitude et latence de l'interprétation (Ollama doit tourner)
+/home/cesar/environnements/overcooked-voice/bin/python -m voice_service.scripts.bench_llm \
+    --file voice_service/tests/fresh_fr.jsonl
+
+# Latence de la transcription, puis diagnostic d'un enregistrement
+/home/cesar/environnements/overcooked-voice/bin/python -m voice_service.scripts.bench_asr "voice file/femme"
+/home/cesar/environnements/overcooked-voice/bin/python -m voice_service.scripts.diag_audio fichier.webm
+```
+
+### Mesures du 3 décembre 2026
+
+Machine de développement (4 cœurs, sans GPU), `qwen3.5:4b` + Whisper small, prompt livré.
+
+| Jeu de phrases | Correctes | Remarque |
+|---|---|---|
+| `golden_fr` (71) | 71 | a servi à régler le prompt : ne prouve rien seul |
+| `fresh_fr` (40) | 38 | phrases écrites par l'assistant, pas par un participant |
+| `heldout_fr` (11) | 11 | **73 % à la première mesure**, corrigé ensuite : n'est plus un test indépendant |
+| transcriptions réelles, deux voix (22) | 21 | enregistrements de phrases déjà présentes dans `golden_fr` et `heldout_fr` |
+
+- Aucune commande acceptée sur une question ou une discussion.
+- Interprétation seule : médiane 1,9 à 2,6 s, 9 fois sur 10 sous 3,2 s.
+- De la fin de la phrase à la consigne appliquée : 1,8 s (règles seules) à 4,8 s (LLM, navigateur ouvert).
+- Boucle de jeu : 95 % des pas sous 102 ms avec la voix, 103 ms sans (à 10 images/s).
+- **Processeur chargé** : avec un navigateur sans accélération graphique sur la même machine, l'interprétation
+  a dépassé le délai de 10 s. Le joueur reçoit un message et rien n'est appliqué. Activer l'accélération
+  matérielle du navigateur et fermer les autres programmes.
+
+Une estimation honnête demande des phrases nouvelles, jamais utilisées pour régler le prompt.
+
+## 7. Pannes fréquentes
+
+| Symptôme | Cause probable |
+|---|---|
+| Aucun panneau vocal | `voice.enabled` ou `bidirectionnelle` absents, ou identifiant créé avant le changement de config |
+| « Service vocal : non démarré » | terminal 2 arrêté, ou Whisper encore en chargement |
+| « phrases simples seulement » | Ollama arrêté, modèle absent ou en cours de chargement : `curl 127.0.0.1:5055/health` |
+| « Le micro exige une adresse https:// ou localhost » | page ouverte par adresse IP en HTTP |
+| « Je n'ai rien entendu » | mauvais micro ou niveau trop faible : `diag_audio` |
+| « La situation a changé » | réponse arrivée après la fin de l'essai : comportement voulu |
+
+Attention aux caches : lancer une partie réécrit des fichiers suivis par git dans
+`overcooked_ai_py/data/planners/`. Les tests de `tests/` travaillent sur une copie.
+
+## 8. Installation sur une autre machine
+
+```bash
+python3.11 -m venv <venv-voix> && <venv-voix>/bin/pip install -r voice_service/requirements.txt
+ollama pull qwen3.5:4b          # environ 3,3 Go
+```
+
+Ne pas installer ces dépendances dans le venv du jeu (eventlet).
+
+**Jetson : préparé, non testé.** À faire sur place : recréer le venv en ARM64 ; fixer la version de JetPack
+d'abord, car la prise en charge du GPU par Ollama en dépend ; vérifier que CTranslate2 voit le GPU
+(`python -c "import ctranslate2; print(ctranslate2.get_cuda_device_count())"`), la version installée par pip
+étant réputée limitée au CPU sur ARM. Si c'est 0, garder `cpu` + `int8`. Puis relancer les bancs du § 6.
+Si le jeu est ouvert depuis un autre poste, HTTPS est obligatoire pour le micro.
+
+## 9. Limites connues
+
+- La formulation la plus fragile est « mixte » / « mixte aux oignons » / « mixte aux tomates ».
+- Les phrases au passé ne sont pas prises en charge (hors périmètre).
+- Le ralentissement existant de l'IA après un changement de recette s'ajoute au délai de la voix.
+- Le tutoriel ne présente pas la commande vocale.

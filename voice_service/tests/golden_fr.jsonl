@@ -1,0 +1,71 @@
+{"text": "continue la soupe mixte aux oignons", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "onion", "tomato"]}], "src": "recorded"}
+{"text": "fais tout seul la prochaine recette", "status": "accepted", "commands": [{"section": "distal", "action": "other"}, {"section": "proximal", "action": "clear"}], "src": "recorded"}
+{"text": "je fais la soupe mixte", "status": "accepted", "commands": [{"section": "distal", "action": "avoid", "recipe": ["onion", "tomato"]}], "src": "recorded"}
+{"text": "je m'occupe des tomates", "status": "accepted", "commands": [{"section": "proximal", "action": "avoid", "ingredients": ["tomato"]}], "src": "recorded"}
+{"text": "occupe toi de ramener les ingrédients et de les découper", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient", "chop"]}], "src": "recorded"}
+{"text": "on fait la grande soupe à l'oignon", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "onion", "onion"]}], "src": "recorded"}
+{"text": "prends une assiette et sers la soupe", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["serve"]}], "src": "recorded"}
+{"text": "prepare la petite soupe à la tomate", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["tomato"]}], "src": "recorded"}
+{"text": "tu es en charge d'apporter les ingrédients", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient"]}], "src": "recorded"}
+{"text": "tu vas devoir couper les ingrédients que je t'apporte", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["chop"]}], "src": "recorded"}
+{"text": "vas chercher un oignon", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient"], "ingredients": ["onion"]}], "src": "recorded"}
+{"text": "Fais la soupe oignon tomate.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "tomato"]}], "src": "written"}
+{"text": "Prépare une soupe avec deux oignons et une tomate.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "onion", "tomato"]}], "src": "written"}
+{"text": "Pour le moment, concentre-toi sur la préparation de la soupe avec deux oignons et une tomate.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "onion", "tomato"]}], "src": "written"}
+{"text": "On part sur la trois oignons.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "onion", "onion"]}], "src": "written"}
+{"text": "Tu peux faire celle avec un oignon et une tomate ?", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "tomato"]}], "src": "written"}
+{"text": "J'aimerais que tu prépares la soupe à deux tomates.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["tomato", "tomato"]}], "src": "written"}
+{"text": "Vise plutôt deux tomates.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["tomato", "tomato"]}], "src": "written"}
+{"text": "Euh, fais, fais la oignon tomate s'il te plaît.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "tomato"]}], "src": "written"}
+{"text": "Change de recette, fais celle avec deux tomates.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["tomato", "tomato"]}], "src": "written"}
+{"text": "Fais la mixte.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "tomato"]}], "src": "written"}
+{"text": "Prépare la soupe aux tomates.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["tomato", "tomato"]}], "src": "written"}
+{"text": "Tu peux partir sur la mixte aux tomates ?", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "tomato", "tomato"]}], "src": "written"}
+{"text": "Occupe-toi de la grande soupe aux oignons.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "onion", "onion"]}], "src": "written"}
+{"text": "La petite tomate s'il te plaît.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["tomato"]}], "src": "written"}
+{"text": "Je prends la petite soupe à la tomate.", "status": "accepted", "commands": [{"section": "distal", "action": "avoid", "recipe": ["tomato"]}], "src": "written"}
+{"text": "Moi je m'occupe de la marmite.", "status": "accepted", "commands": [{"section": "proximal", "action": "avoid", "subtasks": ["pot"]}], "src": "written"}
+{"text": "Je vais servir.", "status": "accepted", "commands": [{"section": "proximal", "action": "avoid", "subtasks": ["serve"]}], "src": "written"}
+{"text": "Je m'occupe de la découpe.", "status": "accepted", "commands": [{"section": "proximal", "action": "avoid", "subtasks": ["chop"]}], "src": "written"}
+{"text": "Je fais la mixte et toi tu fais la grande à l'oignon.", "status": "accepted", "commands": [{"section": "distal", "action": "avoid", "recipe": ["onion", "tomato"]}, {"section": "distal", "action": "set", "recipe": ["onion", "onion", "onion"]}], "src": "written"}
+{"text": "Occupe-toi de servir.", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["serve"]}], "src": "written"}
+{"text": "La soupe est prête, va la servir.", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["serve"]}], "src": "written"}
+{"text": "Tu peux t'occuper du service ?", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["serve"]}], "src": "written"}
+{"text": "Remplis la marmite.", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["pot"]}], "src": "written"}
+{"text": "Lance la cuisson.", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["pot"]}], "src": "written"}
+{"text": "Ramène-moi les ingrédients.", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient"]}], "src": "written"}
+{"text": "Est-ce que tu pourrais aller chercher des tomates ?", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["ingredient"], "ingredients": ["tomato"]}], "src": "written"}
+{"text": "Découpe les ingrédients.", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["chop"]}], "src": "written"}
+{"text": "Je voudrais que tu t'occupes de couper les légumes.", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["chop"]}], "src": "written"}
+{"text": "Découpe et mets dans la marmite.", "status": "accepted", "commands": [{"section": "proximal", "action": "set", "subtasks": ["chop", "pot"]}], "src": "written"}
+{"text": "Fais la mixte et occupe-toi de la marmite.", "status": "accepted", "commands": [{"section": "distal", "action": "set", "recipe": ["onion", "tomato"]}, {"section": "proximal", "action": "set", "subtasks": ["pot"]}], "src": "written"}
+{"text": "Fais comme tu veux.", "status": "accepted", "commands": [{"section": "distal", "action": "clear"}, {"section": "proximal", "action": "clear"}], "src": "written"}
+{"text": "Laisse tomber cette recette.", "status": "accepted", "commands": [{"section": "distal", "action": "clear"}], "src": "written"}
+{"text": "Arrête de servir.", "status": "accepted", "commands": [{"section": "proximal", "action": "clear"}], "src": "written", "context": {"current_subtasks": ["serve"]}}
+{"text": "Fais la soupe trois tomates.", "status": "rejected", "commands": [], "src": "written"}
+{"text": "Je fais la grande tomate.", "status": "rejected", "commands": [], "src": "written"}
+{"text": "Découpe les tomates.", "status": "rejected", "commands": [], "src": "written", "context": {"no_cut": true}}
+{"text": "Tu peux t'occuper de couper ?", "status": "rejected", "commands": [], "src": "written", "context": {"no_cut": true}}
+{"text": "Fais la soupe.", "status": "clarification_required", "commands": [], "src": "written"}
+{"text": "Prépare la prochaine commande.", "status": "accepted", "commands": [{"section": "distal", "action": "other"}, {"section": "proximal", "action": "clear"}], "src": "written"}
+{"text": "Fais la même chose que tout à l'heure.", "status": "clarification_required", "commands": [], "src": "written"}
+{"text": "Ne fais pas la soupe mixte.", "status": "clarification_required", "commands": [], "src": "written"}
+{"text": "Prépare la plus rapide.", "status": "clarification_required", "commands": [], "src": "written"}
+{"text": "Fais la soupe à l'oignon.", "status": "clarification_required", "commands": [], "src": "written"}
+{"text": "Pourquoi tu prépares une soupe ?", "status": "no_command", "commands": [], "src": "written"}
+{"text": "Qu'est-ce que tu fais ?", "status": "no_command", "commands": [], "src": "written"}
+{"text": "La soupe est prête.", "status": "no_command", "commands": [], "src": "written"}
+{"text": "Bonjour.", "status": "no_command", "commands": [], "src": "written"}
+{"text": "Bien joué !", "status": "no_command", "commands": [], "src": "written"}
+{"text": "Il reste combien de temps ?", "status": "no_command", "commands": [], "src": "written"}
+{"text": "Combien d'oignons il y a dans la marmite ?", "status": "no_command", "commands": [], "src": "written"}
+{"text": "Tu vas trop lentement.", "status": "no_command", "commands": [], "src": "written"}
+{"text": "Il coupe la tomate.", "status": "no_command", "commands": [], "src": "written"}
+{"text": "C'est quoi la prochaine recette ?", "status": "no_command", "commands": [], "src": "written"}
+{"text": "La soupe a un oignon et une tomate.", "status": "no_command", "commands": [], "src": "written"}
+{"text": "Ah mince, je me suis trompé.", "status": "no_command", "commands": [], "src": "written"}
+{"text": "Merci.", "status": "no_command", "commands": [], "src": "written"}
+{"text": "Change de recette.", "status": "accepted", "commands": [{"section": "distal", "action": "other"}, {"section": "proximal", "action": "clear"}], "src": "written"}
+{"text": "Passe à une autre soupe.", "status": "accepted", "commands": [{"section": "distal", "action": "other"}, {"section": "proximal", "action": "clear"}], "src": "written"}
+{"text": "Fais la suivante tout seul.", "status": "accepted", "commands": [{"section": "distal", "action": "other"}, {"section": "proximal", "action": "clear"}], "src": "written"}
+{"text": "Change de recette et occupe-toi de servir.", "status": "accepted", "commands": [{"section": "distal", "action": "other"}, {"section": "proximal", "action": "set", "subtasks": ["serve"]}], "src": "written"}
