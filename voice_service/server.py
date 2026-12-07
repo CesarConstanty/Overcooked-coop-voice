@@ -20,6 +20,7 @@ from .schema import InterpretRequest
 from .settings import Settings
 
 logger = logging.getLogger("voice_service")
+PRIME_RETRY_S = 5
 CLIENT_HEADER = "x-voice-client"     # en-tête non standard : interdit l'appel direct par un site tiers
 
 
@@ -46,8 +47,8 @@ class Gate:
 def create_app(settings=None, asr=None, llm=None):
     settings = settings or Settings()
     state = {"asr": asr, "llm": llm or build_llm(settings), "asr_ready": asr is not None}
-    state["llm_ready"] = False
-    prime_lock = threading.Lock()
+    state["llm_ready"] = state["llm_warned"] = False
+    prime_lock, stop = threading.Lock(), threading.Event()
     asr_gate, llm_gate = Gate(settings.max_waiting), Gate(settings.max_waiting)
 
     def load():
@@ -59,26 +60,35 @@ def create_app(settings=None, asr=None, llm=None):
                 logger.info("ASR prêt : %s", settings.asr_model)
         except Exception:
             logger.exception("chargement ASR impossible (%s)", settings.asr_model)
-        prime()
+        load_llm()
+
+    def load_llm():
+        while not prime():                       # Ollama peut démarrer (ou revenir) après ce service
+            if stop.wait(PRIME_RETRY_S):
+                return
 
     def prime():
         """Charge le modèle et lit la partie fixe du prompt (une minute environ sur CPU)."""
         if not prime_lock.acquire(blocking=False):
-            return
+            return state["llm_ready"]
         try:
             with llm_gate:
                 state["llm"].prime(SYSTEM_PROMPT, USER_PREFIX)
             logger.info("LLM prêt : %s", settings.llm_model)
-            state["llm_ready"] = True
+            state["llm_ready"], state["llm_warned"] = True, False
         except (LlmError, HTTPException) as exc:
-            logger.warning("préchauffage LLM impossible (%s) : seules les règles répondront", exc)
+            if not state["llm_warned"]:          # une seule fois : on réessaie toutes les quelques secondes
+                logger.warning("préchauffage LLM impossible (%s) : seules les règles répondent pour l'instant", exc)
+            state["llm_warned"] = True
         finally:
             prime_lock.release()
+        return state["llm_ready"]
 
     @asynccontextmanager
     async def lifespan(app):
         threading.Thread(target=load, daemon=True).start()
         yield
+        stop.set()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
@@ -122,11 +132,11 @@ def create_app(settings=None, asr=None, llm=None):
                     return state["llm"].complete(*args)
         response = interpret(body.text[:settings.max_text_chars], body.context, GatedLlm(),
                              body.rules_first, settings.llm_timeout_s)
-        if response.reason == "timeout":
-            # Point de sauvegarde perdu (Ollama redémarré, autre modèle chargé) : on le reconstruit,
-            # sinon toutes les phrases suivantes dépasseraient aussi le délai.
+        if response.reason in ("timeout", "unavailable") and state["llm_ready"]:
+            # Point de sauvegarde perdu (Ollama arrêté, redémarré, autre modèle chargé) : on le
+            # reconstruit, sinon toutes les phrases suivantes dépasseraient aussi le délai.
             state["llm_ready"] = False
-            threading.Thread(target=prime, daemon=True).start()
+            threading.Thread(target=load_llm, daemon=True).start()
         return response
 
     return app

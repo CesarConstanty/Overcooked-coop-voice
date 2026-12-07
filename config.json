@@ -25,7 +25,7 @@
         "dev" : true,
         "mechanic" : "recipe",
         "fps" : 10,
-        "layouts_dir" : "./overcooked_ai_py/data/layouts/generation_cesar_2",
+        "layouts_dir" : "./overcooked_ai_py/data/layouts/generation_cesar_1",
         "show_counter_drop" : true,
         "show_trial_time" : false,
         "show_time_in_trial" : false,
@@ -61,9 +61,9 @@
         "condition_tutorials" : {"E": "tutorial_EA.html","EA": "tutorial_EA.html", "U": "tutorial_U.html", "EV": "tutorial_EV.html", "EVH": "tutorial_EVH.html","VHa": "tutorial_EVa.html",
                                 "VHr": "tutorial_EVr.html","EAa": "tutorial_EAa.html", "EAr": "tutorial_EAr.html", "EVa": "tutorial_EVa.html", "EVr": "tutorial_EVr.html"},
         "blocs" : {
-            "0": ["test01"],
-            "1": ["test12_90"],
-            "2": ["test07_180"]
+            "0": ["test01C","test02C","test03C","test04C"],
+            "1": ["test12_90C"],
+            "2": ["test07_180C"]
         },
         "shuffle_trials" : true,
         "shuffle_blocs" : true,
@@ -105,12 +105,12 @@
         "ai_asset_slow_duration": 10,
         "ai_asset_slowdown_intentions": ["O", "T", "D", "S", "C"],
         "dispenser_pool" : ["onion", "tomato", "dish"],
-        "cutting_enabled" : false,
+        "cutting_enabled" : true,
         "chop_time" : {"onion" : 5, "tomato" : 4},
         "recipes_requiring_chopping" : [],
         "cutting_board_symbol" : "C",
-        "Human_forced_cutting" : false,
-        "AI_forced_cutting" : false,
+        "Human_forced_cutting" : true,
+        "AI_forced_cutting" : true,
         "tutorial_steps" : 3
     },
     "tutorial" : {

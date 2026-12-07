@@ -328,7 +328,10 @@ socket.on('reset_game', function(data) {
         disable_key_listener();
     }
     curr_trial = data.trial + 1;
-    $('#game-title').text(`Experiment in Progress, Block ${data.step+1}/${Object.keys(data.config.blocs).length}, Trial ${curr_trial}/${Object.keys(data.config.blocs[data.step]).length}`);
+    // Même résolution que le serveur (PlanningGame._resolve_bloc_key) : bloc_order[step], repli sur step.
+    const order = data.config.bloc_order || [];
+    const blocKey = (order[data.step] !== undefined && data.config.blocs[order[data.step]]) ? order[data.step] : data.step;
+    $('#game-title').text(`Experiment in Progress, Block ${data.step+1}/${Object.keys(data.config.blocs).length}, Trial ${curr_trial}/${Object.keys(data.config.blocs[blocKey]).length}`);
     $("#reset-game").show();
     setTimeout(function() {
         //console.log(`[RESET_GAME] Resetting graphics for trial ${curr_trial} in block ${data.step + 1}`);

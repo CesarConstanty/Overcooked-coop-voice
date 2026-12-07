@@ -1,8 +1,11 @@
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
 from voice_service.asr import AsrError, FakeAsr, audio_stats, decode
-from voice_service.llm import FakeLlm
+from voice_service import server
+from voice_service.llm import FakeLlm, LlmError
 from voice_service.server import create_app
 from voice_service.settings import Settings
 
@@ -49,3 +52,42 @@ def test_decode_rejects_garbage():
 def test_stats_of_empty_signal():
     import numpy as np
     assert audio_stats(np.zeros(0, dtype=np.float32))["duration_s"] == 0.0
+
+
+class LateLlm(FakeLlm):
+    """Ollama absent pour les `failures` prochains préchauffages."""
+    failures = 2
+
+    def prime(self, *args):
+        if self.failures:
+            self.failures -= 1
+            raise LlmError("unavailable: ConnectError")
+        return {}
+
+
+def wait_llm(c):
+    end = time.time() + 5
+    while time.time() < end:
+        if c.get("/health").json()["llm"]:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_llm_started_after_the_service_is_picked_up(monkeypatch):
+    monkeypatch.setattr(server, "PRIME_RETRY_S", 0.01)
+    llm = LateLlm()
+    with client(llm=llm) as c:
+        assert wait_llm(c) and llm.failures == 0
+
+
+@pytest.mark.parametrize("error", ["timeout", "unavailable: ConnectError"])
+def test_llm_is_prepared_again_after_an_outage(monkeypatch, error):
+    monkeypatch.setattr(server, "PRIME_RETRY_S", 0.01)
+    llm = LateLlm(LlmError(error))
+    with client(llm=llm) as c:
+        assert wait_llm(c)
+        llm.failures = 3
+        body = {"text": "phrase hors des regles simples", "context": {"orders": [], "subtasks": ["serve"]}}
+        assert c.post("/interpret", json=body, headers=H).json()["status"] == "error"
+        assert wait_llm(c) and llm.failures == 0

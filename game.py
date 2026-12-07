@@ -872,14 +872,39 @@ class PlanningGame(OvercookedGame):
 
     """
 
+    @staticmethod
+    def _resolve_bloc_key(config, step):
+        """Clé du bloc joué au rang `step` : config["bloc_order"][step] (ordre mélangé ou
+        non, fixé à l'inscription). Repli sur str(step) quand bloc_order est absent ou ne
+        désigne pas un bloc de la config (outil planning_design, qui remplace blocs par
+        {"0": ...} sans toucher à bloc_order)."""
+        blocs = config.get("blocs") or {}
+        bloc_order = config.get("bloc_order") or []
+        if isinstance(step, int) and 0 <= step < len(bloc_order):
+            key = str(bloc_order[step])
+            if key in blocs:
+                return key
+            logger.warning("[BLOC] bloc_order[%s]=%r absent de blocs %s : repli sur str(step)",
+                           step, key, list(blocs))
+        return str(step)
+
     def __init__(self, mdp_params={}, *args,  **kwargs):
         self.step = kwargs.get("step", -1)
         kwargs.get("config").pop("completion_link", None)
         self.config = kwargs.get("config")
         #print("CONFIG:::::::::::::::::::::",self.config)
         self.shuffle_trials = bool(self.config.get("shuffle_trials", False))
-        self.layouts = self.config.get("blocs")[str(self.step)]
-        self.curr_condition = self.config.get("conditions")[str(self.step)]
+        # Bloc joué = config["bloc_order"][step], comme le séquenceur (app.py), la page
+        # planning (condition affichée, tutoriel) et la sauvegarde. Auparavant le jeu
+        # lisait blocs[str(step)] : avec shuffle_blocs, les layouts joués et la condition
+        # enregistrée divergeaient du bloc affiché, et un bloc plus court que celui du
+        # séquenceur faisait planter activate() (IndexError sur self.layouts).
+        self.bloc_key = self._resolve_bloc_key(self.config, self.step)
+        self.layouts = self.config.get("blocs")[self.bloc_key]
+        self.curr_condition = self.config.get("conditions")[self.bloc_key]
+        logger.info("[BLOC] uid=%s step=%s -> bloc %s (%d essai(s), condition %s)",
+                    kwargs.get('player_uid', '-1'), self.step, self.bloc_key,
+                    len(self.layouts), self.curr_condition)
         # Mode "un essai par session" : la session ne joue que l'essai courant
         # puis passe en DONE (les questionnaires post-essai/post-bloc sont des
         # pages HTML autonomes servies hors-jeu). On conserve la liste complète
@@ -1679,7 +1704,8 @@ class PlanningGame(OvercookedGame):
         data = {"uid": self.participant_uid, "trial_id": self.trial_id, "layout": self.curr_layout, "time_elapsed": self.trajectory[-1]["time_elapsed"],
                 "mechanic": self.mechanic,
                 "timestamp": gmtime(), "date": asctime(gmtime()), "step": self.step,
-                "condition": self.curr_condition, 
+                "bloc_key": getattr(self, "bloc_key", None),
+                "condition": self.curr_condition,
                 "curr_trial_in_game": self.curr_trial_in_game, 
                 "score": self.trajectory[-1]["score"],
                 "info_sum" : info_sum,

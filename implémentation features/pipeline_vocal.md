@@ -22,7 +22,16 @@ rien au comportement de l'agent.
 
 ## 1. Lancer
 
-Trois terminaux, dans cet ordre, depuis la racine du dépôt :
+```bash
+./lancer_vocal.sh
+```
+
+Le script démarre Ollama et le service vocal, attend que le LLM soit prêt (une à deux minutes à froid), puis lance
+le jeu. `Ctrl+C` ferme le jeu, puis ce que le script a démarré ; un service qui tournait déjà est réutilisé et
+laissé en marche. Si la voix ne démarre pas, le jeu se lance quand même. Journaux : `logs/ollama.log` et
+`logs/voice_service.log`. Garder les services entre deux lancements du jeu évite l'attente : les lancer à la main.
+
+À la main, trois terminaux depuis la racine du dépôt :
 
 ```bash
 # 1. Ollama
@@ -170,7 +179,7 @@ Une estimation honnête demande des phrases nouvelles, jamais utilisées pour r�
 |---|---|
 | Aucun panneau vocal | `voice.enabled` ou `bidirectionnelle` absents, ou identifiant créé avant le changement de config |
 | « Service vocal : non démarré » | terminal 2 arrêté, ou Whisper encore en chargement |
-| « phrases simples seulement » | Ollama arrêté, modèle absent ou en cours de chargement : `curl 127.0.0.1:5055/health` |
+| « phrases simples seulement » | Ollama arrêté, modèle absent ou en cours de chargement : `curl 127.0.0.1:5055/health`. Le service réessaie seul toutes les 5 s |
 | « Le micro exige une adresse https:// ou localhost » | page ouverte par adresse IP en HTTP |
 | « Je n'ai rien entendu » | mauvais micro ou niveau trop faible : `diag_audio` |
 | « La situation a changé » | réponse arrivée après la fin de l'essai : comportement voulu |
