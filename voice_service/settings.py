@@ -28,13 +28,16 @@ class Settings:
     # LLM
     llm_engine: str = field(default_factory=lambda: os.getenv("VOICE_LLM_ENGINE", "ollama"))
     llm_model: str = field(default_factory=lambda: os.getenv("VOICE_LLM_MODEL", "qwen3.5:4b"))
+    # Second modèle qui doit confirmer toute consigne du premier avant qu'elle soit appliquée
+    # (vide = désactivé). Ollama doit alors garder deux modèles chargés (OLLAMA_MAX_LOADED_MODELS=2).
+    llm_confirm_model: str = field(default_factory=lambda: os.getenv("VOICE_LLM_CONFIRM_MODEL", ""))
     ollama_url: str = field(default_factory=lambda: os.getenv("OLLAMA_URL", "http://127.0.0.1:11434"))
     llm_threads: int = field(default_factory=lambda: _int("VOICE_LLM_THREADS", 3))
     llm_timeout_s: float = field(default_factory=lambda: _float("VOICE_LLM_TIMEOUT_S", 10))
     llm_num_ctx: int = field(default_factory=lambda: _int("VOICE_LLM_NUM_CTX", 2048))
-    # chatml = prompt rendu ici, partie fixe lue une seule fois (famille Qwen) ;
-    # auto = gabarit d'Ollama, pour tout autre modèle.
-    llm_template: str = field(default_factory=lambda: os.getenv("VOICE_LLM_TEMPLATE", "chatml"))
+    # chatml = prompt rendu ici, partie fixe lue une seule fois (famille Qwen3.5) ;
+    # auto = gabarit d'Ollama, pour tout autre modèle. Vide = choisi d'après le modèle (llm.CANDIDATES).
+    llm_template: str = field(default_factory=lambda: os.getenv("VOICE_LLM_TEMPLATE", ""))
     # 1 = passer le schéma JSON à Ollama (`format`) ; 0 = consigne seule + rejet Pydantic
     # (repli si le moteur ignore `format` quand la réflexion est coupée, cf. ollama#14645).
     llm_use_format: bool = field(default_factory=lambda: os.getenv("VOICE_LLM_USE_FORMAT", "1") == "1")

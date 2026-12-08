@@ -136,7 +136,8 @@ class VoiceBridge:
         if error:
             return self._error(error)
         text = str(asr.get("text") or "").strip()
-        event.update(transcription=text, asr_ms=asr.get("ms"), audio=asr.get("audio"), asr_reason=asr.get("reason"))
+        event.update(transcription=text, asr_ms=asr.get("ms"), audio=asr.get("audio"), asr_reason=asr.get("reason"),
+                     asr_model=asr.get("model"))
         if not text:
             return self._error("empty", "no_command", transcription="")
         if not self._is_current(uid, request_id):
@@ -152,7 +153,8 @@ class VoiceBridge:
             return self._error(error, transcription=text)
         commands = data.get("commands") or []
         event.update(source=data.get("source"), commands=commands, llm_raw=data.get("llm_raw"),
-                     timings_ms=data.get("timings_ms"))
+                     llm_model=data.get("llm_model"), confirm_model=data.get("confirm_model"),
+                     confirm_raw=data.get("confirm_raw"), timings_ms=data.get("timings_ms"))
         result = {"status": data.get("status", "error"), "reason": data.get("reason", ""),
                   "message": data.get("message", ""), "commands": [], "transcription": text}
         if result["status"] != "accepted":

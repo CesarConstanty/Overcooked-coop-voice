@@ -3,6 +3,7 @@ import json
 import re
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import rules
@@ -28,6 +29,7 @@ MESSAGES = {
     "timeout": "J'ai mis trop de temps à comprendre, peux-tu répéter plus simplement ?",
     "unavailable": "L'interprétation est indisponible. Utilise les boutons.",
     "empty": "Je n'ai rien entendu.",
+    "disagreement": "Je ne suis pas sûr d'avoir compris, peux-tu reformuler ?",
 }
 
 
@@ -143,30 +145,67 @@ def resolve(output, context):
                              message="Compris : %s." % ", ".join(said))
 
 
-def interpret(text, context, llm, rules_first=True, timeout_s=None):
+def _ask(llm, text, timeout_s):
+    """Réponse d'un modèle : {raw, metrics, output, error} ; ne lève pas."""
+    answer = {"raw": None, "metrics": {}, "output": None, "error": None}
+    try:
+        answer["raw"], answer["metrics"] = llm.complete(SYSTEM_PROMPT, build_user_message(text), timeout_s)
+        output = parse_llm_output(answer["raw"])
+        answer["output"] = output if grounded(output, text) else LlmOutput(intent="clarify", commands=[])
+    except (LlmError, ValueError) as exc:
+        answer["error"] = exc
+    return answer
+
+
+def _failure(exc):
+    if isinstance(exc, LlmError):
+        reason = "timeout" if str(exc) == "timeout" else "unavailable"
+    else:
+        reason = "invalid_output"
+    return InterpretResponse(status="error", reason=reason, message=MESSAGES[reason])
+
+
+def _same(a, b):
+    """Même effet sur le jeu : même statut et mêmes commandes, dans n'importe quel ordre."""
+    key = lambda r: (r.status, sorted(json.dumps(c.model_dump(), sort_keys=True) for c in r.commands))
+    return key(a) == key(b)
+
+
+def interpret(text, context, llm, rules_first=True, timeout_s=None, confirm=None):
+    """`confirm` : second modèle, facultatif. Une consigne que le premier veut appliquer ne l'est que
+    si le second, interrogé en même temps, conduit exactement à la même ; sinon le joueur reformule.
+    Ce qui n'applique rien (question, phrase floue, refus) n'a pas besoin de confirmation."""
     start = time.perf_counter()
     text = (text or "").strip()
     if not text:
         return InterpretResponse(status="no_command", reason="empty", message=MESSAGES["empty"])
 
     output = rules.match(text) if rules_first or rules.is_open_question(text) else None
-    source, raw, metrics = "rules", None, {}
-    if output is None:
-        source = "llm"
-        try:
-            raw, metrics = llm.complete(SYSTEM_PROMPT, build_user_message(text), timeout_s)
-            output = parse_llm_output(raw)
-            if not grounded(output, text):
-                output = LlmOutput(intent="clarify", commands=[])
-        except LlmError as exc:
-            reason = "timeout" if str(exc) == "timeout" else "unavailable"
-            response = InterpretResponse(status="error", reason=reason, message=MESSAGES[reason])
-        except ValueError:
-            response = InterpretResponse(status="error", reason="invalid_output",
-                                         message=MESSAGES["invalid_output"])
+    source, raw, confirm_raw, metrics = "rules", None, None, {}
     if output is not None:
         response = resolve(output, context)
+    else:
+        source = "llm"
+        if confirm is None:
+            main = _ask(llm, text, timeout_s)
+        else:
+            # En parallèle : la latence est celle du plus lent des deux, pas leur somme.
+            with ThreadPoolExecutor(2) as pool:
+                pending = pool.submit(_ask, confirm, text, timeout_s)
+                main = _ask(llm, text, timeout_s)
+                second = pending.result()
+        raw, metrics = main["raw"], main["metrics"]
+        response = _failure(main["error"]) if main["error"] else resolve(main["output"], context)
+        if confirm is not None and response.status == "accepted":
+            confirm_raw = second["raw"]
+            metrics = {**metrics, **{"confirm_" + k: v for k, v in second["metrics"].items()}}
+            if isinstance(second["error"], LlmError):
+                response = _failure(second["error"])          # non confirmée : rien n'est appliqué
+            elif second["error"] or not _same(response, resolve(second["output"], context)):
+                response = InterpretResponse(status="clarification_required", reason="disagreement",
+                                             message=MESSAGES["disagreement"])
     response.source = source
     response.llm_raw = raw
+    response.confirm_raw = confirm_raw
     response.timings_ms = {"interpret": round((time.perf_counter() - start) * 1000), **metrics}
     return response

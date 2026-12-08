@@ -13,7 +13,7 @@ Jeu : app.py + voice_bridge.py ────────────────�
 voice_service : Whisper small → règles → LLM         venv « overcooked-voice »
    │ HTTP 127.0.0.1:11434
    ▼
-Ollama : qwen3.5:4b
+Ollama : qwen3.5:4b par défaut (au choix, § 4)
 ```
 
 Principe : **le LLM dit ce qui a été demandé, Python décide si c'est possible.** Une sortie hors
@@ -148,7 +148,8 @@ Variables d'environnement du service vocal :
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `VOICE_LLM_MODEL` | `qwen3.5:4b` | modèle Ollama (`ollama pull <nom>` d'abord) |
-| `VOICE_LLM_TEMPLATE` | `chatml` | **mettre `auto` pour tout modèle hors famille Qwen** |
+| `VOICE_LLM_CONFIRM_MODEL` | vide (désactivé) | second modèle qui doit confirmer chaque consigne (voir plus bas) |
+| `VOICE_LLM_TEMPLATE` | choisi d'après le modèle | `chatml` (Qwen3.5) ou `auto` (les autres) : ne forcer qu'en connaissance de cause |
 | `VOICE_LLM_USE_FORMAT` | `1` | `0` si le moteur ignore le schéma JSON |
 | `VOICE_LLM_THREADS`, `VOICE_LLM_TIMEOUT_S` | `3`, `10` | cœurs, délai maximal |
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | adresse d'Ollama |
@@ -160,7 +161,80 @@ Variables d'environnement du service vocal :
 Côté jeu : `VOICE_SERVICE_URL` (défaut `http://127.0.0.1:5055`).
 
 Le service lit une seule fois la partie fixe du prompt, au démarrage. Sans cela, chaque phrase prenait
-25 s au lieu d'1,5 s sur cette machine. Avec `auto`, ce gain n'est pas garanti : mesurer avant usage.
+25 s au lieu d'1,5 s sur cette machine. Le gabarit suit le modèle : `chatml` pour Qwen3.5, dont
+l'architecture récurrente impose de poser ce point de sauvegarde nous-mêmes ; `auto` (gabarit d'Ollama)
+pour les modèles à attention classique, dont Ollama réutilise seul le début commun. La colonne « lecture
+phrase / prompt entier » du comparatif vérifie que cela fonctionne (la phrase seule doit se lire en une
+petite fraction du temps du prompt entier ; sinon « ⚠ prompt relu »). Ne pas se fier au nombre de jetons
+d'Ollama : il compte aussi le début mis en cache.
+
+### Choisir le modèle : comparer sur la machine de passation
+
+Les modèles candidats sont listés, du plus léger au plus lourd, dans `CANDIDATES`
+([llm.py](../voice_service/llm.py)) ; en ajouter un = une ligne (nom Ollama et gabarit).
+
+```bash
+./comparer_modeles.sh                          # tous les candidats installés + vitesse de Whisper
+BUDGET_MS=500 ./comparer_modeles.sh qwen3.5:2b qwen3.5:4b
+# ou seulement les LLM, Ollama déjà lancé :
+/home/cesar/environnements/overcooked-voice/bin/python -m voice_service.scripts.compare_llm --budget-ms 800
+```
+
+Le même prompt, les mêmes phrases (`golden_fr`, `fresh_fr`, `heldout_fr`, plus `--file` pour un nouveau
+jeu) sont soumis à chaque modèle. Le rapport (`logs/comparaison_llm/*.md`, détail en `.json`) donne :
+
+- **pipeline** : ce que vivra le participant (règles d'abord, LLM sinon) ;
+- **LLM seul** : le modèle sans l'aide des règles, sur toutes les phrases ;
+- **faux acceptés** : consigne appliquée mais différente de la phrase ; premier critère de classement,
+  car elle modifie à tort le comportement de l'agent, alors qu'une demande de reformulation ne coûte
+  qu'un délai ;
+- latence de l'appel LLM (p50, p90, max), part du modèle sur le GPU, durée de chargement.
+
+Le modèle recommandé (★) est celui qui fait le moins de faux acceptés, puis d'erreurs, puis le plus rapide,
+parmi ceux dont la latence p90 tient dans le budget. La latence ne vaut que pour la machine mesurée :
+**relancer la comparaison sur le Jetson**. L'exactitude, elle, change peu d'une machine à l'autre.
+
+Changer de modèle ne demande aucune autre modification : `VOICE_LLM_MODEL=<nom>`, puis redémarrer le
+service vocal. Le modèle employé est enregistré pour chaque phrase dans l'essai (§ 5).
+
+### Mesures du 8 décembre 2026 (PC de développement, CPU seul)
+
+Neuf candidats, même prompt, 122 phrases (`golden` 71, `fresh` 40, `heldout` 11). Exactitude du pipeline réel ;
+latence sans intérêt ici (CPU, machine partagée) : la mesurer sur le Jetson.
+
+| Modèle | Correctes | Faux acceptés |
+|---|---|---|
+| `qwen3.5:4b` (défaut) | 120 (98,4 %) | 1 |
+| `gemma4:e4b` | 117 (95,9 %) | 3 |
+| `qwen3.5:9b` | 116 (95,1 %) | 3 |
+| `ministral-3:8b` | 116 (95,1 %) | 6 |
+| `ministral-3:3b`, `gemma4:e2b` | 109 (89,3 %) | 6 et 9 |
+| `qwen3:4b-instruct` | 107 (87,7 %) | 10 |
+| `qwen3.5:2b`, `qwen3.5:0.8b` | 103 et 88 | 18 et 22 |
+
+- **Aucun modèle seul n'atteint 100 %, et un modèle plus gros ne fait pas mieux** (`qwen3.5:9b` < `qwen3.5:4b`).
+  Le prompt a été mis au point avec `qwen3.5:4b`, ce qui l'avantage sur `golden` ; sur `fresh` + `heldout`
+  seuls, `ministral-3:8b` fait 50/51, `qwen3.5:4b` 49/51.
+- Les modèles de moins de 4 milliards de paramètres font trop de faux acceptés pour une passation.
+- Rapport complet (phrases en échec, réponses brutes) : `rapports/` du kit Jetson.
+
+### Confirmation par un second modèle (facultatif)
+
+Les erreurs diffèrent d'un modèle à l'autre. Avec `VOICE_LLM_CONFIRM_MODEL=<second modèle>`, une consigne que
+le modèle principal veut appliquer ne l'est que si le second, interrogé en même temps, mène exactement à la
+même. Sinon rien n'est appliqué et le joueur lit « Je ne suis pas sûr d'avoir compris, peux-tu reformuler ? ».
+Les phrases qui n'appliquent rien (question, phrase floue, refus) et celles des règles ne sont pas
+confirmées.
+
+Sur les mêmes 122 phrases, `qwen3.5:4b` confirmé par `gemma4:e4b`, vérifié en réel (les deux modèles en
+parallèle) : **0 faux accepté**, 116 correctes, 5 reformulations demandées (au lieu de 120 correctes et 1 faux
+accepté sans confirmation). Sur ce CPU, la médiane passe de 3,4 à 3,9 s. Sur une machine où les deux modèles se
+disputent le même calcul, compter jusqu'à la somme de leurs durées. Le comparatif chiffre chaque paire à partir
+des mesures de chaque modèle (section « Confirmation par un second modèle » du rapport ; simulation à une
+phrase près : une réponse peut changer avec le nombre de cœurs alloués).
+
+Ollama doit garder les deux modèles chargés : `lancer_vocal.sh` le règle (`OLLAMA_MAX_LOADED_MODELS=2`) quand
+la variable est définie ; un Ollama lancé à la main doit l'être avec cette valeur.
 
 ## 5. Données enregistrées
 
@@ -168,7 +242,9 @@ Trois clés ajoutées au JSON de chaque essai (rien n'est retiré ni renommé) :
 
 - `player_commands` : le mode de consignes de l'essai (`all` si la clé est absente de la config) ;
 - `player_intentions` : chaque consigne appliquée, **boutons et voix** (`source`), avec son instant ;
-- `voice_events` : chaque demande vocale, acceptée ou non : transcription, codes du LLM, motif, durées.
+- `voice_events` : chaque demande vocale, acceptée ou non : transcription, codes du LLM, motif, durées,
+  modèles employés (`asr_model` ; `llm_model`, vide si les règles ont suffi ; `confirm_model` et sa réponse
+  `confirm_raw` si la confirmation est active ; motif `disagreement` quand elle a refusé la consigne).
 
 L'audio n'est jamais écrit sur disque ; **les transcriptions, si**. La page de consentement `index.html`
 n'en parle pas : **texte à compléter et à faire valider avant de vrais participants.**
@@ -233,11 +309,14 @@ ollama pull qwen3.5:4b          # environ 3,3 Go
 
 Ne pas installer ces dépendances dans le venv du jeu (eventlet).
 
-**Jetson : préparé, non testé.** À faire sur place : recréer le venv en ARM64 ; fixer la version de JetPack
-d'abord, car la prise en charge du GPU par Ollama en dépend ; vérifier que CTranslate2 voit le GPU
-(`python -c "import ctranslate2; print(ctranslate2.get_cuda_device_count())"`), la version installée par pip
-étant réputée limitée au CPU sur ARM. Si c'est 0, garder `cpu` + `int8`. Puis relancer les bancs du § 6.
-Si le jeu est ouvert depuis un autre poste, HTTPS est obligatoire pour le micro.
+**Jetson AGX Orin (hors ligne) : préparé, non testé.** Kit complet sur le disque externe :
+`F:\Projet overcooked bidirectionnelle\` (installateur, Python et paquets ARM64, Ollama JetPack 6, Whisper,
+neuf LLM candidats ; mode d'emploi dans son `LISEZMOI.md`). Il remplace `F:\Experiences\Overcooked-coop-voice_Jetson`.
+Sur place : JetPack 6 obligatoire pour le GPU d'Ollama ; puis `./comparer_jetson.sh` pour choisir le LLM
+(§ 4). Whisper reste sur le CPU : la version de CTranslate2 installée par pip est réputée limitée au CPU sur
+ARM (vérifier : `python -c "import ctranslate2; print(ctranslate2.get_cuda_device_count())"`) ; garder
+`cpu` + `int8` et régler `VOICE_ASR_THREADS` d'après le comparatif. Si le jeu est ouvert depuis un autre
+poste, HTTPS est obligatoire pour le micro.
 
 ## 9. Limites connues
 

@@ -220,4 +220,8 @@ class InterpretResponse(BaseModel):
     message: str = ""
     source: Literal["rules", "llm", "none"] = "none"
     llm_raw: Optional[str] = None
+    llm_model: Optional[str] = None      # modèle interrogé pour cette phrase (None : règles seules)
+    # Second modèle (VOICE_LLM_CONFIRM_MODEL), renseigné quand il a dû confirmer une consigne.
+    confirm_raw: Optional[str] = None
+    confirm_model: Optional[str] = None
     timings_ms: dict = Field(default_factory=dict)

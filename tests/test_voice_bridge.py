@@ -6,7 +6,7 @@ import requests
 
 from voice_bridge import VoiceBridge
 
-OK = {"status": "accepted", "reason": "ok", "message": "Compris.", "source": "llm",
+OK = {"status": "accepted", "reason": "ok", "message": "Compris.", "source": "llm", "llm_model": "qwen3.5:4b",
       "commands": [{"section": "proximal", "action": "set", "subtasks": ["serve"]}], "timings_ms": {}}
 
 
@@ -22,7 +22,7 @@ class Response:
 
 class Http:
     def __init__(self, asr=None, interpret=None, during=None):
-        self.replies = {"/asr": asr or Response({"text": "sers", "ms": 5, "audio": {}, "reason": "ok"}),
+        self.replies = {"/asr": asr or Response({"text": "sers", "ms": 5, "audio": {}, "reason": "ok", "model": "small"}),
                         "/interpret": interpret or Response(OK)}
         self.during = during or {}
         self.calls = []
@@ -83,6 +83,7 @@ def test_command_is_applied_and_logged():
     assert result(sent)["status"] == "accepted" and game.applied == [OK["commands"]]
     event = game.voice_events[0]
     assert event["status"] == "accepted" and event["transcription"] == "sers" and event["request_id"] == "req-00001"
+    assert event["asr_model"] == "small" and event["llm_model"] == "qwen3.5:4b"
     assert http.calls[1][1]["json"]["rules_first"] is False
 
 

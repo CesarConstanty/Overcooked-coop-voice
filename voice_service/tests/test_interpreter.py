@@ -192,3 +192,41 @@ def test_scope_never_changes_the_prompt():
     for allowed in (None, PROXIMAL_ONLY, DISTAL_ONLY):
         interpret("sers la soupe", CTX.model_copy(update={"allowed": allowed}), llm, rules_first=False)
     assert len({call for call in llm.calls}) == 1
+
+
+# --- Confirmation par un second modèle (VOICE_LLM_CONFIRM_MODEL) -------------------------------
+
+ASKED = "tu veux bien t'occuper du service et de la mixte"
+
+
+def test_confirmed_command_is_applied():
+    second = FakeLlm(llm_reply("faire servir", "faire 1o1t"))     # même consigne, autre ordre
+    r = interpret(ASKED, CTX, FakeLlm(llm_reply("faire 1o1t", "faire servir")), confirm=second)
+    assert r.status == "accepted" and len(second.calls) == 1
+    assert r.confirm_raw == llm_reply("faire servir", "faire 1o1t")
+
+
+@pytest.mark.parametrize("second_reply,status,reason", [
+    (llm_reply("faire 2o1t", "faire servir"), "clarification_required", "disagreement"),
+    ("pas du json", "clarification_required", "disagreement"),
+    (llm_reply("rien"), "clarification_required", "disagreement"),
+    (LlmError("timeout"), "error", "timeout"),
+    (LlmError("unavailable: ConnectError"), "error", "unavailable"),
+])
+def test_unconfirmed_command_is_never_applied(second_reply, status, reason):
+    r = interpret(ASKED, CTX, FakeLlm(llm_reply("faire 1o1t", "faire servir")), confirm=FakeLlm(second_reply))
+    assert (r.status, r.reason, r.commands) == (status, reason, [])
+
+
+@pytest.mark.parametrize("main_reply,status", [(llm_reply("rien"), "no_command"), (llm_reply("flou"), "clarification_required"),
+                                               (llm_reply("faire 3t"), "rejected")])
+def test_nothing_applied_needs_no_confirmation(main_reply, status):
+    """Le premier modèle n'applique rien : le désaccord du second ne change rien, inutile de faire reformuler."""
+    r = interpret("tu peux faire la grande tomate", CTX, FakeLlm(main_reply), confirm=FakeLlm(llm_reply("faire 1o1t")))
+    assert r.status == status and r.reason != "disagreement" and r.confirm_raw is None
+
+
+def test_rules_need_no_confirmation():
+    second = FakeLlm(llm_reply("rien"))
+    r = interpret("Fais la soupe oignon tomate", CTX, FakeLlm(), confirm=second)
+    assert r.status == "accepted" and r.source == "rules" and second.calls == []

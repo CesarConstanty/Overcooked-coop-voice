@@ -15,7 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .asr import AsrError, build_asr
 from .interpreter import SYSTEM_PROMPT, USER_PREFIX, interpret
-from .llm import LlmError, build_llm
+from .llm import LlmError, build_confirm_llm, build_llm
 from .schema import InterpretRequest
 from .settings import Settings
 
@@ -44,12 +44,14 @@ class Gate:
             self._waiting -= 1
 
 
-def create_app(settings=None, asr=None, llm=None):
+def create_app(settings=None, asr=None, llm=None, confirm=None):
     settings = settings or Settings()
-    state = {"asr": asr, "llm": llm or build_llm(settings), "asr_ready": asr is not None}
+    state = {"asr": asr, "llm": llm or build_llm(settings), "asr_ready": asr is not None,
+             "confirm": confirm if confirm is not None else build_confirm_llm(settings)}
     state["llm_ready"] = state["llm_warned"] = False
     prime_lock, stop = threading.Lock(), threading.Event()
-    asr_gate, llm_gate = Gate(settings.max_waiting), Gate(settings.max_waiting)
+    # Une file par modèle : chacun a son propre exécuteur dans Ollama, les deux calculent en même temps.
+    asr_gate, llm_gate, confirm_gate = (Gate(settings.max_waiting) for _ in range(3))
 
     def load():
         try:
@@ -74,7 +76,11 @@ def create_app(settings=None, asr=None, llm=None):
         try:
             with llm_gate:
                 state["llm"].prime(SYSTEM_PROMPT, USER_PREFIX)
-            logger.info("LLM prêt : %s", settings.llm_model)
+            if state["confirm"] is not None:
+                with confirm_gate:
+                    state["confirm"].prime(SYSTEM_PROMPT, USER_PREFIX)
+            logger.info("LLM prêt : %s%s", settings.llm_model, " (confirmé par %s)"
+                        % settings.llm_confirm_model if state["confirm"] is not None else "")
             state["llm_ready"], state["llm_warned"] = True, False
         except (LlmError, HTTPException) as exc:
             if not state["llm_warned"]:          # une seule fois : on réessaie toutes les quelques secondes
@@ -99,8 +105,11 @@ def create_app(settings=None, asr=None, llm=None):
 
     @app.get("/health")
     def health():
-        return {"asr": state["asr_ready"], "llm": state["llm_ready"] and state["llm"].available(),
-                "asr_model": settings.asr_model, "llm_model": settings.llm_model}
+        confirm = state["confirm"]
+        return {"asr": state["asr_ready"],
+                "llm": state["llm_ready"] and state["llm"].available() and (confirm is None or confirm.available()),
+                "asr_model": settings.asr_model, "llm_model": settings.llm_model,
+                "llm_confirm_model": settings.llm_confirm_model if confirm is not None else None}
 
     @app.post("/asr")
     async def asr_route(request: Request):
@@ -120,18 +129,27 @@ def create_app(settings=None, asr=None, llm=None):
             t = await run_in_threadpool(work)
         except AsrError as exc:
             raise HTTPException(422, exc.code)
-        return {"text": t.text[:settings.max_text_chars], "reason": t.reason, "audio": t.audio, "ms": t.ms}
+        return {"text": t.text[:settings.max_text_chars], "reason": t.reason, "audio": t.audio, "ms": t.ms,
+                "model": settings.asr_model}
 
     @app.post("/interpret")
     def interpret_route(request: Request, body: InterpretRequest):
         check_client(request)
 
         class GatedLlm:
+            def __init__(self, key, gate):
+                self.key, self.gate = key, gate
+
             def complete(self, *args):
-                with llm_gate:       # les règles, elles, n'attendent jamais le LLM
-                    return state["llm"].complete(*args)
-        response = interpret(body.text[:settings.max_text_chars], body.context, GatedLlm(),
-                             body.rules_first, settings.llm_timeout_s)
+                with self.gate:       # les règles, elles, n'attendent jamais le LLM
+                    return state[self.key].complete(*args)
+        confirm = GatedLlm("confirm", confirm_gate) if state["confirm"] is not None else None
+        response = interpret(body.text[:settings.max_text_chars], body.context, GatedLlm("llm", llm_gate),
+                             body.rules_first, settings.llm_timeout_s, confirm)
+        if response.source == "llm":
+            response.llm_model = settings.llm_model      # tracé dans l'essai : le modèle peut changer
+            if confirm is not None:
+                response.confirm_model = settings.llm_confirm_model
         if response.reason in ("timeout", "unavailable") and state["llm_ready"]:
             # Point de sauvegarde perdu (Ollama arrêté, redémarré, autre modèle chargé) : on le
             # reconstruit, sinon toutes les phrases suivantes dépasseraient aussi le délai.

@@ -1,7 +1,34 @@
 """Moteurs LLM interchangeables. Contrat : `complete(system, user) -> (texte, métriques)`."""
+from dataclasses import replace
+
 import httpx
 
 from .schema import llm_json_schema
+
+# Modèles candidats, du plus léger au plus lourd, avec leur gabarit de prompt :
+#   chatml : prompt rendu par le service, point de sauvegarde posé juste avant la phrase (prime).
+#            OBLIGATOIRE pour Qwen3.5, architecture récurrente : sans lui, tout le prompt est relu à chaque phrase.
+#   auto   : gabarit d'Ollama ; modèles à attention classique, dont Ollama réutilise seul le début commun.
+# Comparer : python -m voice_service.scripts.compare_llm (implémentation features/pipeline_vocal.md § 4).
+CANDIDATES = {
+    "qwen3.5:0.8b": "chatml",
+    "qwen3.5:2b": "chatml",
+    "qwen3:4b-instruct": "auto",
+    "ministral-3:3b": "auto",
+    "gemma4:e2b": "auto",
+    "qwen3.5:4b": "chatml",
+    "ministral-3:8b": "auto",
+    "gemma4:e4b": "auto",
+    "qwen3.5:9b": "chatml",
+}
+
+
+def template_for(model):
+    """Gabarit adapté à un modèle Ollama : celui du catalogue, sinon chatml pour Qwen3.5 seulement."""
+    name = model if ":" in model else model + ":latest"
+    if name in CANDIDATES:
+        return CANDIDATES[name]
+    return "chatml" if model.startswith("qwen3.5") else "auto"
 
 
 class LlmError(Exception):
@@ -11,6 +38,7 @@ class LlmError(Exception):
 class OllamaEngine:
     def __init__(self, settings):
         self.s = settings
+        self.template = settings.llm_template or template_for(settings.llm_model)
         # La fermeture de la connexion (délai dépassé) interrompt la génération côté Ollama.
         self._client = httpx.Client(base_url=settings.ollama_url, trust_env=False,
                                     timeout=httpx.Timeout(settings.llm_timeout_s, connect=2))
@@ -23,7 +51,7 @@ class OllamaEngine:
 
     def _generate(self, system, user, timeout_s, num_predict, constrained):
         payload = {"model": self.s.llm_model, "stream": False, "keep_alive": -1}
-        chatml = self.s.llm_template == "chatml"
+        chatml = self.template == "chatml"
         if chatml:
             # `raw` : il faut maîtriser le prompt au jeton près, voir prime().
             path = "/api/generate"
@@ -80,6 +108,13 @@ class OllamaEngine:
             return False
         return self.s.llm_model in names or self.s.llm_model + ":latest" in names
 
+    def unload(self):
+        """Libère la mémoire du modèle (bancs d'essai qui enchaînent plusieurs modèles)."""
+        try:
+            self._client.post("/api/generate", json={"model": self.s.llm_model, "keep_alive": 0}, timeout=30)
+        except httpx.HTTPError:
+            pass
+
 
 class FakeLlm:
     """Moteur de test : réponse fixe, fonction, ou exception."""
@@ -99,6 +134,13 @@ class FakeLlm:
 
     def available(self):
         return True
+
+
+def build_confirm_llm(settings):
+    """Moteur du modèle de confirmation, avec son propre gabarit ; None si désactivé."""
+    if not settings.llm_confirm_model or settings.llm_engine != "ollama":
+        return None
+    return OllamaEngine(replace(settings, llm_model=settings.llm_confirm_model, llm_template=""))
 
 
 def build_llm(settings):

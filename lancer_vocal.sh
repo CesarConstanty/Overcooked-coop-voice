@@ -53,11 +53,14 @@ fi
 pid_ollama=
 if repond "$OLLAMA_URL/api/version"; then
     echo "Ollama : déjà en marche."
+    [ -n "$VOICE_LLM_CONFIRM_MODEL" ] && echo "ATTENTION : confirmation par $VOICE_LLM_CONFIRM_MODEL : cet Ollama doit avoir été lancé avec OLLAMA_MAX_LOADED_MODELS=2, sinon chaque phrase recharge les modèles." >&2
 elif [ ! -x "$OLLAMA_BIN" ]; then
     echo "ATTENTION : Ollama introuvable ($OLLAMA_BIN). Seules les phrases simples seront comprises." >&2
 else
     echo "Ollama : démarrage (journal : $JOURNAUX/ollama.log)."
-    OLLAMA_HOST="${OLLAMA_URL#http://}" OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NO_CLOUD=1 \
+    # Deux modèles chargés si un second confirme les consignes du premier (VOICE_LLM_CONFIRM_MODEL).
+    modeles_charges=1; [ -n "$VOICE_LLM_CONFIRM_MODEL" ] && modeles_charges=2
+    OLLAMA_HOST="${OLLAMA_URL#http://}" OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=$modeles_charges OLLAMA_NO_CLOUD=1 \
         setsid nice -n 10 "$OLLAMA_BIN" serve </dev/null >"$JOURNAUX/ollama.log" 2>&1 &
     pid_ollama=$!
     demarres+=("$pid_ollama")

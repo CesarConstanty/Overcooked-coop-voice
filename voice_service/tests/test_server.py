@@ -12,8 +12,8 @@ from voice_service.settings import Settings
 H = {"X-Voice-Client": "test"}
 
 
-def client(asr=None, llm=None):
-    return TestClient(create_app(Settings(), asr or FakeAsr(), llm or FakeLlm()))
+def client(asr=None, llm=None, confirm=None):
+    return TestClient(create_app(Settings(), asr or FakeAsr(), llm or FakeLlm(), confirm))
 
 
 def test_asr_then_interpret():
@@ -22,6 +22,16 @@ def test_asr_then_interpret():
     body = {"text": text, "context": {"orders": [], "subtasks": ["serve"]}}
     r = c.post("/interpret", json=body, headers=H).json()
     assert r["status"] == "accepted" and r["commands"][0]["subtasks"] == ["serve"]
+    assert r["source"] == "rules" and r["llm_model"] is None
+
+
+def test_models_are_traced():
+    """L'essai doit dire quel modèle a transcrit et interprété : il peut changer entre passations."""
+    c = client()
+    assert c.post("/asr", content=b"x", headers=H).json()["model"] == Settings().asr_model
+    body = {"text": "tu veux bien t'occuper du service", "context": {"orders": [], "subtasks": ["serve"]}}
+    r = c.post("/interpret", json=body, headers=H).json()
+    assert r["source"] == "llm" and r["llm_model"] == Settings().llm_model
 
 
 def test_client_header_required():
@@ -91,3 +101,24 @@ def test_llm_is_prepared_again_after_an_outage(monkeypatch, error):
         body = {"text": "phrase hors des regles simples", "context": {"orders": [], "subtasks": ["serve"]}}
         assert c.post("/interpret", json=body, headers=H).json()["status"] == "error"
         assert wait_llm(c) and llm.failures == 0
+
+
+def test_confirmation_model_is_prepared_used_and_traced(monkeypatch):
+    monkeypatch.setenv("VOICE_LLM_CONFIRM_MODEL", "gemma4:e4b")
+    primed = []
+
+    class Primed(FakeLlm):
+        def prime(self, *args):
+            primed.append(self)
+            return {}
+    main, second = Primed('["faire servir"]'), Primed('["faire servir"]')
+    with client(llm=main, confirm=second) as c:
+        assert wait_llm(c) and primed == [main, second]
+        assert c.get("/health").json()["llm_confirm_model"] == "gemma4:e4b"
+        body = {"text": "tu veux bien t'occuper du service", "context": {"orders": [], "subtasks": ["serve"]}}
+        r = c.post("/interpret", json=body, headers=H).json()
+    assert r["status"] == "accepted" and r["confirm_model"] == "gemma4:e4b" and len(second.calls) == 1
+
+
+def test_no_confirmation_by_default():
+    assert client().get("/health").json()["llm_confirm_model"] is None
