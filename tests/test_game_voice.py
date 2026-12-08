@@ -107,6 +107,23 @@ def test_voice_is_all_or_nothing_and_logged():
     assert g.player_intentions_log[0]["source"] == "voice" and g.player_intentions_log[0]["request_id"]
 
 
+@pytest.mark.parametrize("mode,recipe_ok,step_ok", [
+    ("all", True, True), ("proximal", False, True), ("distal", True, False)])
+def test_player_commands_restrict_voice_and_buttons_alike(mode, recipe_ok, step_ok):
+    g = make_game(player_commands=mode)
+    assert voice(g, D("set", "tomato", "onion")) == ((True, "ok") if recipe_ok else (False, "not_allowed"))
+    assert voice(g, P("set", "serve")) == ((True, "ok") if step_ok else (False, "not_allowed"))
+    assert g.set_player_intention("distal", ["onion", "tomato"]) is recipe_ok
+    assert g.set_player_intention("proximal", "pot") is step_ok
+    assert g.set_player_intention("distal", None) is recipe_ok      # relâcher une section fermée : ignoré
+    assert len(g.player_intentions_log) == 3 * recipe_ok + 2 * step_ok     # seules les consignes appliquées
+
+
+def test_scope_reaches_the_voice_service_only_when_it_restricts():
+    assert "allowed" not in make_game().voice_context()
+    assert make_game(player_commands="proximal").voice_context()["allowed"] == {"proximal": ["set", "avoid", "clear"]}
+
+
 def test_coop_layer_refuses_voice():
     g = make_game()
     g.agent._coop = object()

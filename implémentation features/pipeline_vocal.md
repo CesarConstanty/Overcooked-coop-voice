@@ -59,7 +59,8 @@ Si le service vocal ou Ollama ne tourne pas, la partie se joue normalement aux b
 
 ```json
 "bidirectionnelle" : true,
-"voice" : {"enabled" : true, "rules_first" : true, "max_record_s" : 8, "hotkey" : "v"}
+"voice" : {"enabled" : true, "rules_first" : true, "max_record_s" : 8, "hotkey" : "v"},
+"player_commands" : "all"
 ```
 
 | Clé | Effet |
@@ -68,6 +69,7 @@ Si le service vocal ou Ollama ne tourne pas, la partie se joue normalement aux b
 | `rules_first` | `true` : les phrases simples sont comprises sans LLM (plus rapide) ; `false` : tout passe par le LLM |
 | `max_record_s` | arrêt automatique de l'enregistrement, 12 s au plus |
 | `hotkey` | touche d'enregistrement |
+| `player_commands` | consignes que le joueur peut donner, aux boutons comme à la voix : `all` (défaut), `proximal` (étapes seulement), `distal` (recettes seulement). Voir § 3 |
 
 La découpe suit `cutting_enabled` : si elle est désactivée, l'étape « couper » est refusée à la voix et son
 bouton est masqué. `GreedyCoop` n'applique ni la voix ni les boutons quand sa couche coopérative est active.
@@ -93,6 +95,40 @@ Durée des consignes : une recette demandée reste en vigueur jusqu'à ce qu'ell
 commandes (livrée ou expirée), comme avec les boutons ; une recette laissée au joueur redevient libre une fois
 servie ; l'exclusion de `faire autre` tombe à la prochaine soupe servie ou à la prochaine consigne de recette.
 Une étape reste en vigueur jusqu'à une nouvelle consigne. Tout est remis à zéro à chaque essai.
+
+### Restreindre les consignes (`player_commands`)
+
+Le mode choisit les consignes acceptées. **L'agent et les prompts (LLM, Whisper) ne changent pas.**
+Le LLM reconnaît toujours toutes les consignes. C'est Python qui refuse celles qui sortent du périmètre,
+avant de vérifier si elles sont faisables (comme pour « couper » sans planche) :
+
+| Mode | Accepté | Refusé (message au joueur) |
+|---|---|---|
+| `all` | tout | |
+| `proximal` | étapes : `faire couper`, `laisser servir`, `arreter couper`, `faire apporter tomate`… | recettes et `faire autre` : « Je ne prends pas de consigne de recette dans cette partie. » |
+| `distal` | recettes : `faire 2o1t`, `laisser 1o`, `faire autre`, `libre recette` | étapes : « Je ne prends pas de consigne d'étape dans cette partie. » |
+
+- **Tout ou rien** : « fais la mixte et sers-la » en mode `proximal` est refusée en entier.
+- **Relâcher une section fermée** ne compte pas : « fais comme tu veux » relâche encore l'étape en mode
+  `proximal`. Seule, « laisse tomber la recette » reçoit le message de refus.
+- **Boutons** : seule la section ouverte est affichée, à la même place que dans le mode `all`.
+- **Données** : le mode est enregistré dans chaque essai (`player_commands`), et chaque demande refusée
+  figure dans `voice_events` avec `reason = "not_allowed"` et sa transcription.
+- **Nouveau mode** : ajouter une entrée dans `COMMAND_SCOPES` ([player_directives.py](../player_directives.py)).
+  Pour chaque section, elle liste les actions acceptées : `set` (faire), `avoid` (laisser), `other`,
+  `clear`. Exemple : `{"distal": ["set", "other", "clear"], "proximal": ["set", "clear"]}` interdit au
+  joueur de se réserver une tâche. Une valeur inconnue dans `config.json` bloque le démarrage du jeu.
+
+Pourquoi ne pas adapter les prompts au mode :
+1. La partie fixe du prompt n'est lue qu'une fois (§ 4), et Ollama n'en garde qu'une seule en mémoire.
+   Un prompt par mode obligerait à la relire à chaque changement de mode, au prix d'environ 25 s.
+   Un prompt plus court n'accélère pas une phrase : le coût vient de la phrase et des codes générés.
+2. Un LLM à qui l'on n'a pas décrit les recettes ne sait plus qu'une phrase sur une recette est hors sujet :
+   il la ramène à un code autorisé, ce qui produit une fausse consigne.
+3. Les mesures du § 6 ne valent que pour le prompt mesuré : chaque variante serait à revalider.
+
+Un prompt spécialisé n'aurait d'intérêt que si un mode montrait, sur de vraies passations, une faiblesse
+mesurée. Il s'ajouterait alors à ce filtre, sans le remplacer.
 
 ### Changer les règles de communication
 
@@ -128,8 +164,9 @@ Le service lit une seule fois la partie fixe du prompt, au démarrage. Sans cela
 
 ## 5. Données enregistrées
 
-Deux clés ajoutées au JSON de chaque essai (rien n'est retiré ni renommé) :
+Trois clés ajoutées au JSON de chaque essai (rien n'est retiré ni renommé) :
 
+- `player_commands` : le mode de consignes de l'essai (`all` si la clé est absente de la config) ;
 - `player_intentions` : chaque consigne appliquée, **boutons et voix** (`source`), avec son instant ;
 - `voice_events` : chaque demande vocale, acceptée ou non : transcription, codes du LLM, motif, durées.
 

@@ -104,6 +104,7 @@ function graphics_start(graphics_config) {
     scene_config.show_score = graphics_config.show_score;
     // [COMM JOUEUR→IA] Active l'affichage des boutons de communication d'intention bidirectionnelle
     scene_config.bidirectionnelle = graphics_config.bidirectionnelle;
+    scene_config.command_scope = graphics_config.command_scope;
     scene_config.cutting_enabled = graphics_config.cutting_enabled;
 
     // Créer le gestionnaire graphique
@@ -247,6 +248,10 @@ class OvercookedScene extends Phaser.Scene { // dessine les éléments individue
         this.lastAssetIntentions = null;
         // [COMM JOUEUR→IA] Communication d'intention bidirectionnelle joueur → IA (config.bidirectionnelle)
         this.bidirectionnelle = config.bidirectionnelle === true;
+        // Sections ouvertes (config « player_commands », calculée par le serveur) ; absent = les deux.
+        const scope = config.command_scope || { distal: true, proximal: true };
+        this.commDistal = 'distal' in scope;
+        this.commProximal = 'proximal' in scope;
         this.selectedDistal = null;    // recette sélectionnée (JSON des ingrédients) ou null
         this.selectedProximal = null;  // sous-tâche sélectionnée ('ingredient'|'chop'|'pot'|'serve') ou null
         this.voiceSteps = [];          // plusieurs sous-tâches demandées à la voix
@@ -1351,9 +1356,14 @@ class OvercookedScene extends Phaser.Scene { // dessine les éléments individue
         // Création unique des éléments statiques (labels, boutons proximaux, encadrés).
         if (typeof(sprites['comm']) === 'undefined') {
             sprites['comm'] = { distal: [], proximal: [], distalKey: null };
-            this.add.text(board_width + 5, 200, 'Distale', this._commTextStyle()).depth = 3;
-            this.add.text(board_width + 5, 300, 'Proximale', this._commTextStyle()).depth = 3;
-            this._buildProximalButtons(sprites, board_width);
+            // Section fermée : ni titre ni boutons ; l'autre garde sa place (même écran d'un mode à l'autre).
+            if (this.commDistal) {
+                this.add.text(board_width + 5, 200, 'Distale', this._commTextStyle()).depth = 3;
+            }
+            if (this.commProximal) {
+                this.add.text(board_width + 5, 300, 'Proximale', this._commTextStyle()).depth = 3;
+                this._buildProximalButtons(sprites, board_width);
+            }
             // Encadrés bleus (un par section), masqués tant que rien n'est sélectionné.
             sprites['comm'].distalBorder = this.add.rectangle(0, 0, 10, 10, 0x000000, 0)
                 .setOrigin(0).setStrokeStyle(4, 0x1e90ff, 1).setVisible(false);
@@ -1366,7 +1376,7 @@ class OvercookedScene extends Phaser.Scene { // dessine les éléments individue
         // (Re)construire les boutons distaux quand la liste de recettes change (triplets).
         const orders = hud_data.triplet_display_orders || hud_data.all_orders;
         const key = JSON.stringify((orders || []).map(o => o.ingredients));
-        if (key !== sprites['comm'].distalKey) {
+        if (this.commDistal && key !== sprites['comm'].distalKey) {
             this._buildDistalButtons(orders, sprites, board_width);
             sprites['comm'].distalKey = key;
         }

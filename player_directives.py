@@ -11,15 +11,51 @@ SUBTASKS = ("ingredient", "chop", "pot", "serve")      # ordre du pipeline
 INGREDIENTS = ("onion", "tomato")
 MAX_INGREDIENTS = 3
 
+# Consignes que le joueur peut donner (clé de config « player_commands ») : section -> actions
+# acceptées. Boutons et voix suivent cette table ; l'agent et les prompts n'en dépendent pas.
+# Ajouter un mode = ajouter une entrée (ex. sans « avoid » : le joueur ne peut pas se réserver une tâche).
+DISTAL_ACTIONS = ("set", "avoid", "other", "clear")
+PROXIMAL_ACTIONS = ("set", "avoid", "clear")
+COMMAND_SCOPES = {
+    "all": {"distal": DISTAL_ACTIONS, "proximal": PROXIMAL_ACTIONS},
+    "distal": {"distal": DISTAL_ACTIONS},
+    "proximal": {"proximal": PROXIMAL_ACTIONS},
+}
+DEFAULT_SCOPE = "all"
+
+
+def command_scope_name(config):
+    """Nom du mode de la config (défaut : tout). Lève ValueError si le mode est inconnu."""
+    name = (config or {}).get("player_commands", DEFAULT_SCOPE)
+    if name not in COMMAND_SCOPES:
+        raise ValueError("player_commands inconnu : %r (valeurs possibles : %s)"
+                         % (name, ", ".join(COMMAND_SCOPES)))
+    return name
+
+
+def command_scope(config):
+    """{section: [actions]} acceptées pour cette config."""
+    return {section: list(actions) for section, actions in COMMAND_SCOPES[command_scope_name(config)].items()}
+
 
 def available_subtasks(cutting_enabled):
     return [s for s in SUBTASKS if cutting_enabled or s != "chop"]
 
 
-def check_command(command, orders, available):
-    """Code d'erreur si la commande est invalide ou infaisable, sinon None.
+def check_command(command, orders, available, scope=None):
+    """Code d'erreur si la commande est invalide, hors du périmètre ou infaisable, sinon None.
 
-    `orders` : recettes commandées (listes d'ingrédients), ou None pour ne pas vérifier."""
+    `orders` : recettes commandées (listes d'ingrédients), ou None pour ne pas vérifier.
+    `scope` : {section: [actions]} acceptées (cf. `command_scope`), ou None pour tout accepter.
+    Hors périmètre prime sur infaisable : le joueur apprend que la consigne n'existe pas ici."""
+    error = _check_command(command, orders, available)
+    if (error != "invalid" and scope is not None
+            and command["action"] not in scope.get(command["section"], ())):
+        return "not_allowed"
+    return error
+
+
+def _check_command(command, orders, available):
     if not isinstance(command, dict):
         return "invalid"
     section, action = command.get("section"), command.get("action")

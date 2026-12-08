@@ -32,6 +32,7 @@
         "show_score" : true,
         "bidirectionnelle" : true,
         "voice" : {"enabled" : true, "rules_first" : true, "max_record_s" : 8, "hotkey" : "v"},
+        "player_commands" : "all",
         "completion_link" : "https://app.prolific.com/submissions/complete?cc=NotLikeThis",
         "researcher" : {
             "name": "Constanty Cesar",

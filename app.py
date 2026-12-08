@@ -37,6 +37,7 @@ from game import OvercookedGame, OvercookedTutorial, Game, OvercookedPsiturk, Pl
 import game
 from page_tracker import PageTracker
 from voice_bridge import MAX_AUDIO_BYTES, REQUEST_ID, VoiceBridge
+from player_directives import command_scope_name
 
 # Thoughts -- where I'll log potential issues/ideas as they come up
 # Should make game driver code more error robust -- if overcooked randomlly errors we should catch it and report it to user
@@ -52,6 +53,11 @@ CONF_PATH = os.getenv('CONF_PATH', 'config.json')
 TRIALS_PATH = os.getenv('CONF_PATH', 'trials.json')
 with open(CONF_PATH, 'r') as f:
     CONFIG = json.load(f)
+
+# Une valeur de « player_commands » mal écrite bloque le démarrage plutôt qu'une passation.
+for _cfg in CONFIG.values():
+    if isinstance(_cfg, dict) and "player_commands" in _cfg:
+        command_scope_name(_cfg)
 
 # Available layout names
 LAYOUTS = CONFIG['layouts']

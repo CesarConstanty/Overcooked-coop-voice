@@ -97,6 +97,8 @@ def test_command_is_applied_and_logged():
     (Http(asr=Response({"text": "  "})), "no_command", "empty"),
     (Http(interpret=requests.ConnectionError()), "error", "unavailable"),
     (Http(interpret=Response(None)), "error", "unavailable"),
+    # Contexte refusé par un service vocal plus ancien que le jeu : ce n'est pas l'audio.
+    (Http(interpret=Response(status=422, text='{"detail":[{"type":"extra_forbidden"}]}')), "error", "unavailable"),
     (Http(interpret=Response({"status": "no_command", "reason": "no_command", "message": "m"})), "no_command", "no_command"),
     (Http(interpret=Response({})), "error", ""),
 ])

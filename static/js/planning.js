@@ -286,6 +286,7 @@ socket.on('start_game', function(data) {
         triplet_display_min : data.config.triplet_display_min || 10,
         triplet_display_max : data.config.triplet_display_max || 30,
         bidirectionnelle : data.config.bidirectionnelle === true,
+        command_scope : data.start_info.command_scope || null,   // sections de consigne ouvertes (player_commands)
         cutting_enabled : data.config.cutting_enabled === true,
     };
     window.spectating = data.spectating;
@@ -345,6 +346,7 @@ socket.on('reset_game', function(data) {
             triplet_display_min : data.config.triplet_display_min || 10,
             triplet_display_max : data.config.triplet_display_max || 30,
             bidirectionnelle : data.config.bidirectionnelle === true,
+            command_scope : data.state.command_scope || null,
             cutting_enabled : data.config.cutting_enabled === true,
         };
         if (!window.spectating) {

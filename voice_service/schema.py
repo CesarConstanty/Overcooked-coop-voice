@@ -5,12 +5,14 @@ jamais une décision. La faisabilité (recette commandée, sous-tâche disponibl
 Python, ici (`interpreter`) puis de nouveau dans le jeu, juste avant application.
 """
 import json
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 Subtask = Literal["ingredient", "chop", "pot", "serve"]
 Ingredient = Literal["onion", "tomato"]
+Section = Literal["distal", "proximal"]
+Action = Literal["set", "avoid", "other", "clear"]
 MAX_INGREDIENTS = 3
 
 
@@ -189,6 +191,9 @@ class Context(BaseModel):
     current_recipe: Optional[List[Ingredient]] = None
     current_subtasks: List[Subtask] = Field(default_factory=list)
     current_ingredients: List[Ingredient] = Field(default_factory=list)
+    # Consignes que le joueur peut donner ({section: [actions]}, config « player_commands » du jeu).
+    # None = toutes. Le prompt ne change pas : le LLM reconnaît tout, Python refuse le reste.
+    allowed: Optional[Dict[Section, List[Action]]] = None
 
 
 class InterpretRequest(BaseModel):

@@ -17,7 +17,8 @@ from copy import deepcopy, copy
 from overcooked_ai_py.static import LAYOUTS_DIR
 from time import gmtime, asctime
 from utils import ThreadSafeDict
-from player_directives import PlayerDirectives, available_subtasks, check_command
+from player_directives import (PlayerDirectives, available_subtasks, check_command, command_scope,
+                               command_scope_name)
 
 # Logger enfant : hérite des handlers du logger 'overcooked' configuré dans app.py.
 logger = logging.getLogger("overcooked.game")
@@ -1510,15 +1511,30 @@ class PlanningGame(OvercookedGame):
         config = getattr(self, "config", None) or {}
         return bool(config.get("bidirectionnelle") and (config.get("voice") or {}).get("enabled"))
 
+    def command_scope(self):
+        """Consignes que le joueur peut donner (config « player_commands ») : {section: [actions]}."""
+        return command_scope(getattr(self, "config", None))
+
+    def to_json(self):
+        obj = super().to_json()
+        # Le client n'affiche que les boutons des sections ouvertes.
+        obj['command_scope'] = self.command_scope()
+        return obj
+
     def voice_context(self):
         """Contexte envoyé au service vocal, relu au moment de l'appel."""
-        return {
+        context = {
             "orders": [list(r.ingredients) for r in self.state.all_orders],
             "subtasks": self.available_subtasks(),
             "current_recipe": self.directives.recipe,
             "current_subtasks": self.directives.steps,
             "current_ingredients": self.directives.ingredients,
         }
+        # Envoyé seulement s'il restreint : sans restriction, la requête reste celle d'avant
+        # (compatible avec un service vocal lancé avant cette option).
+        if command_scope_name(getattr(self, "config", None)) != "all":
+            context["allowed"] = self.command_scope()
+        return context
 
     def public_directives(self):
         """Consignes en vigueur, pour l'affichage client."""
@@ -1561,12 +1577,12 @@ class PlanningGame(OvercookedGame):
         if value:
             command = {"section": section, "action": "set"}
             command.update({"recipe": value} if section == 'distal' else {"subtasks": [value]})
-            # Recette non vérifiée contre les commandes : le client la relâche lui-même si elle disparaît.
-            if check_command(command, None, self.available_subtasks()):
-                logger.warning("[COMM] consigne de bouton ignorée : %s=%r", section, value)
-                return False
         else:
             command = {"section": section, "action": "clear"}
+        # Recette non vérifiée contre les commandes : le client la relâche lui-même si elle disparaît.
+        if check_command(command, None, self.available_subtasks(), self.command_scope()):
+            logger.warning("[COMM] consigne de bouton ignorée : %s=%r", section, value)
+            return False
         self.directives.click(section, value or None)
         self._push_directives(policy)
         self._log_player_intention("button", [command])
@@ -1584,9 +1600,9 @@ class PlanningGame(OvercookedGame):
         if not isinstance(commands, list) or not 1 <= len(commands) <= 4:
             return False, "invalid"
         orders = [list(r.ingredients) for r in self.state.all_orders]
-        available = self.available_subtasks()
+        available, scope = self.available_subtasks(), self.command_scope()
         for command in commands:
-            error = check_command(command, orders, available)
+            error = check_command(command, orders, available, scope)
             if error:
                 return False, error
         current = self.directives.recipe or (getattr(policy, "intentions", None) or {}).get("recipe")
@@ -1721,6 +1737,8 @@ class PlanningGame(OvercookedGame):
                 "achieved_orders_len": self.trajectory[-1]["achieved_orders_len"],
                 "bloc": self.step,
                 # [COMM JOUEUR→IA] Consignes données (boutons et voix) et demandes vocales.
+                # Valeur brute (validée au démarrage) : la sauvegarde ne doit jamais lever.
+                "player_commands": (self.config or {}).get("player_commands", "all"),
                 "player_intentions": deepcopy(self.player_intentions_log),
                 "voice_events": deepcopy(self.voice_events),
                 "trajectory": self.trajectory,

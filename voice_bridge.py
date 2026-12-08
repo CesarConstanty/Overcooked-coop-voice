@@ -28,6 +28,7 @@ MESSAGES = {
     "recipe_not_ordered": "Cette soupe n'est plus dans les commandes.",
     "subtask_unavailable": "Cette étape n'existe pas dans cette partie.",
     "nothing_left": "Il ne me resterait plus rien à faire.",
+    "not_allowed": "Cette consigne n'est pas disponible dans cette partie.",
     "agent_unsupported": "Cet agent ne suit pas les consignes vocales.",
     "disabled": "La commande vocale est désactivée.",
     "invalid": "Je n'ai pas réussi à interpréter la phrase, peux-tu reformuler ?",
@@ -120,8 +121,12 @@ class VoiceBridge:
             return None, "busy" if "busy" in r.text else "unavailable"
         if r.status_code == 413:
             return None, "too_long"
-        if r.status_code == 422:
+        if r.status_code == 422 and path == "/asr":
             return None, "too_long" if "too_long" in r.text else "bad_audio"
+        if r.status_code == 422:
+            # Requête refusée par le service (ex. service lancé avant une mise à jour du jeu) :
+            # ce n'est pas l'audio qui est en cause.
+            logger.warning("[VOICE] %s refusé (422) : redémarrer le service vocal ?", path)
         return None, "unavailable"
 
     def _process(self, uid, request_id, game, trial_id, audio, event):

@@ -20,6 +20,9 @@ INGREDIENT_FR = {"onion": "les oignons", "tomato": "les tomates"}
 
 MESSAGES = {
     "no_command": "Pas de consigne détectée.",
+    "not_allowed": "Je ne peux pas prendre cette consigne dans cette partie.",
+    "not_allowed_distal": "Je ne prends pas de consigne de recette dans cette partie.",
+    "not_allowed_proximal": "Je ne prends pas de consigne d'étape dans cette partie.",
     "clarify": "Je n'ai pas compris quelle recette ou quelle étape tu veux.",
     "invalid_output": "Je n'ai pas réussi à interpréter la phrase, peux-tu reformuler ?",
     "timeout": "J'ai mis trop de temps à comprendre, peux-tu répéter plus simplement ?",
@@ -55,6 +58,27 @@ def grounded(output, text):
             or bool(re.search(r"\b(je|j|moi|nous)\b", norm)))
 
 
+def in_scope(commands, allowed):
+    """(commandes gardées, message de refus ou None) selon les consignes permises.
+
+    Une consigne hors périmètre fait tout refuser (tout ou rien), sauf un relâchement (« libre
+    recette », « arrête de couper ») d'une section fermée : rien n'y est jamais en vigueur, il est
+    ignoré. Ainsi « fais comme tu veux » relâche encore la seule section ouverte."""
+    if allowed is None:
+        return list(commands), None
+    kept, dropped = [], None
+    for c in commands:
+        if c.action in allowed.get(c.section, ()):
+            kept.append(c)
+        elif c.action == "clear" and c.section not in allowed:
+            dropped = c.section
+        else:
+            return [], MESSAGES["not_allowed_" + c.section if c.section not in allowed else "not_allowed"]
+    if not kept and dropped:
+        return [], MESSAGES["not_allowed_" + dropped]
+    return kept, None
+
+
 def resolve(output, context):
     """Tout ou rien : une commande infaisable fait rejeter l'ensemble, rien n'est appliqué."""
     if output.intent == "none":
@@ -66,8 +90,11 @@ def resolve(output, context):
     def rejected(reason, message):
         return InterpretResponse(status="rejected", reason=reason, message=message)
 
+    commands, refusal = in_scope(output.commands, context.allowed)
+    if refusal:
+        return rejected("not_allowed", refusal)
     resolved, said = [], []
-    for c in output.commands:
+    for c in commands:
         out = OutCommand(section=c.section, action=c.action)
         if c.action == "clear" and c.subtasks:
             stopped = [s for s in context.current_subtasks if s in c.subtasks]

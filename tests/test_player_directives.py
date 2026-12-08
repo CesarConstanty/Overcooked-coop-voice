@@ -1,6 +1,7 @@
 import pytest
 
-from player_directives import PlayerDirectives, available_subtasks, check_command
+from player_directives import (PlayerDirectives, available_subtasks, check_command, command_scope,
+                               command_scope_name)
 
 CUT, NOCUT = available_subtasks(True), available_subtasks(False)
 ORDERS = [["onion", "tomato"], ["onion", "onion", "tomato"]]
@@ -122,3 +123,24 @@ def test_deselecting_a_button_keeps_what_the_player_reserved():
 def test_without_cutting_filling_the_pot_includes_fetching():
     assert compiled(P("set", "pot", "serve"), available=NOCUT)["forced_subtasks"] == ["ingredient", "pot", "serve"]
     assert compiled(P("avoid", "ingredient"), available=NOCUT)["forced_subtasks"] == ["pot", "serve"]
+
+
+@pytest.mark.parametrize("mode,command,error", [
+    ("all", D("set", "onion", "tomato"), None), ("all", P("set", "serve"), None),
+    ("proximal", P("set", "serve"), None), ("proximal", P("avoid", "serve"), None), ("proximal", P("clear"), None),
+    ("proximal", D("set", "onion", "tomato"), "not_allowed"), ("proximal", D("avoid", "onion", "tomato"), "not_allowed"),
+    ("proximal", D("other"), "not_allowed"), ("proximal", D("clear"), "not_allowed"),
+    ("distal", D("set", "onion", "tomato"), None), ("distal", D("other"), None),
+    ("distal", P("set", "serve"), "not_allowed"), ("distal", P("clear"), "not_allowed"),
+    ("proximal", D("set", "tomato"), "not_allowed"),      # hors périmètre prime sur « pas commandée »
+    ("proximal", D("set", "fish"), "invalid"), ("proximal", None, "invalid"),
+])
+def test_player_commands_scope(mode, command, error):
+    assert check_command(command, ORDERS, CUT, command_scope({"player_commands": mode})) == error
+
+
+def test_scope_defaults_to_everything_and_rejects_unknown_modes():
+    assert command_scope({}) == command_scope(None) == command_scope({"player_commands": "all"})
+    assert set(command_scope({})) == {"distal", "proximal"}
+    with pytest.raises(ValueError):
+        command_scope_name({"player_commands": "proximale"})

@@ -146,3 +146,49 @@ def test_other_recipe_carries_no_recipe():
 ])
 def test_player_takes_charge_only_if_first_person(text, status):
     assert interpret(text, CTX, FakeLlm(llm_reply("laisser oignon")), rules_first=False).status == status
+
+
+PROXIMAL_ONLY = {"proximal": ["set", "avoid", "clear"]}
+DISTAL_ONLY = {"distal": ["set", "avoid", "other", "clear"]}
+RECIPE_REFUSED = "Je ne prends pas de consigne de recette dans cette partie."
+STEP_REFUSED = "Je ne prends pas de consigne d'étape dans cette partie."
+
+
+@pytest.mark.parametrize("allowed,text,codes,status,result", [
+    (PROXIMAL_ONLY, "sers la soupe", ["faire servir"], "accepted", [("proximal", ["serve"])]),
+    (PROXIMAL_ONLY, "fais la mixte", ["faire 1o1t"], "rejected", RECIPE_REFUSED),
+    (PROXIMAL_ONLY, "fais la mixte et sers-la", ["faire 1o1t", "faire servir"], "rejected", RECIPE_REFUSED),
+    (PROXIMAL_ONLY, "fais la grande à la tomate", ["faire 3t"], "rejected", RECIPE_REFUSED),
+    (PROXIMAL_ONLY, "fais la suivante tout seul", ["faire autre"], "rejected", RECIPE_REFUSED),
+    (PROXIMAL_ONLY, "laisse tomber la recette", ["libre recette"], "rejected", RECIPE_REFUSED),
+    # « fais comme tu veux » relâche encore la section ouverte.
+    (PROXIMAL_ONLY, "fais comme tu le sens", ["libre recette", "libre etape"], "accepted", [("proximal", None)]),
+    (DISTAL_ONLY, "fais la mixte", ["faire 1o1t"], "accepted", [("distal", ["onion", "tomato"])]),
+    (DISTAL_ONLY, "sers la soupe", ["faire servir"], "rejected", STEP_REFUSED),
+    (DISTAL_ONLY, "arrête de servir", ["arreter servir"], "rejected", STEP_REFUSED),
+    (DISTAL_ONLY, "je m'occupe du service", ["laisser servir"], "rejected", STEP_REFUSED),
+    ({"distal": ["set"]}, "je fais la mixte", ["laisser 1o1t"], "rejected",
+     "Je ne peux pas prendre cette consigne dans cette partie."),
+])
+def test_player_commands_scope(allowed, text, codes, status, result):
+    ctx = CTX.model_copy(update={"allowed": allowed, "current_subtasks": ["serve"]})
+    r = interpret(text, ctx, FakeLlm(llm_reply(*codes)), rules_first=False)
+    assert r.status == status
+    if status == "accepted":
+        assert pairs(r) == result
+    else:
+        assert (r.reason, r.message, r.commands) == ("not_allowed", result, [])
+
+
+def test_scope_also_filters_the_rules():
+    llm = FakeLlm()
+    ctx = CTX.model_copy(update={"allowed": PROXIMAL_ONLY})
+    r = interpret("Fais la soupe oignon tomate", ctx, llm)
+    assert (r.status, r.source, r.message) == ("rejected", "rules", RECIPE_REFUSED) and llm.calls == []
+
+
+def test_scope_never_changes_the_prompt():
+    llm = FakeLlm(llm_reply("faire servir"))
+    for allowed in (None, PROXIMAL_ONLY, DISTAL_ONLY):
+        interpret("sers la soupe", CTX.model_copy(update={"allowed": allowed}), llm, rules_first=False)
+    assert len({call for call in llm.calls}) == 1
