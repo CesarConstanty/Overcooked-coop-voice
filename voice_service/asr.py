@@ -11,6 +11,11 @@ MIN_AUDIO_S = 0.3
 # Amorce lexicale : oriente Whisper vers le vocabulaire du jeu sans l'imposer.
 INITIAL_PROMPT = ("Consignes de cuisine : soupe, recette, oignon, tomate, marmite, découper, "
                   "ingrédients, assiette, servir.")
+# Paramètres de décodage, tracés dans les archives vocales (voice_archive.py côté jeu).
+DECODE_PARAMS = {"language": "fr", "task": "transcribe", "temperature": 0.0,
+                 "condition_on_previous_text": False, "without_timestamps": True, "vad_filter": True}
+# Segment écarté : probablement pas de parole ET décodage peu fiable (critère usuel de Whisper).
+NO_SPEECH_PROB, MIN_AVG_LOGPROB = 0.6, -1.0
 
 
 class AsrError(Exception):
@@ -27,6 +32,9 @@ class Transcript:
     reason: str = "ok"          # ok | silent | too_short | no_speech
     audio: dict = field(default_factory=dict)
     ms: int = 0
+    # Tous les segments décodés, gardés ou écartés, avec leurs scores : de quoi refaire le tri.
+    segments: list = field(default_factory=list)
+    speech_s: float = None      # durée gardée par le filtre de voix (VAD)
 
 
 def audio_stats(samples):
@@ -70,15 +78,37 @@ class FasterWhisperEngine:
             return done("", "too_short")
         if stats["rms"] < SILENCE_RMS:
             return done("", "silent")
-        segments, _ = self.model.transcribe(
-            samples, language="fr", task="transcribe", beam_size=self.s.asr_beam, temperature=0.0,
-            condition_on_previous_text=False, without_timestamps=True, vad_filter=True,
-            initial_prompt=INITIAL_PROMPT)
-        # Critère usuel de Whisper : probablement pas de parole ET décodage peu fiable.
-        kept = [s.text.strip() for s in segments
-                if not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)]
+        segments, info = self.model.transcribe(samples, beam_size=self.s.asr_beam,
+                                               initial_prompt=INITIAL_PROMPT, **DECODE_PARAMS)
+        kept, details = [], []
+        for s in segments:
+            keep = not (s.no_speech_prob > NO_SPEECH_PROB and s.avg_logprob < MIN_AVG_LOGPROB)
+            details.append({"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text,
+                            "avg_logprob": round(s.avg_logprob, 4), "no_speech_prob": round(s.no_speech_prob, 4),
+                            "compression_ratio": round(s.compression_ratio, 3), "kept": keep})
+            if keep:
+                kept.append(s.text.strip())
         text = " ".join(t for t in kept if t).strip()
-        return done(text, "ok" if text else "no_speech")
+        result = done(text, "ok" if text else "no_speech")
+        result.segments = details
+        speech = getattr(info, "duration_after_vad", None)
+        result.speech_s = round(speech, 2) if speech is not None else None
+        return result
+
+    def describe(self):
+        """Réglages effectifs, pour l'archive : de quoi refaire exactement la transcription."""
+        try:
+            from faster_whisper import __version__ as version
+        except ImportError:
+            version = None
+        return {"engine": "faster-whisper", "version": version, "model": self.s.asr_model,
+                "device": self.s.asr_device, "compute_type": self.s.asr_compute,
+                "cpu_threads": self.s.asr_threads, "beam_size": self.s.asr_beam,
+                "decode": DECODE_PARAMS, "initial_prompt": INITIAL_PROMPT,
+                "segment_filter": {"drop_if_no_speech_prob_above": NO_SPEECH_PROB,
+                                   "and_avg_logprob_below": MIN_AVG_LOGPROB},
+                "sample_rate": SAMPLE_RATE, "silence_rms": SILENCE_RMS, "min_audio_s": MIN_AUDIO_S,
+                "max_audio_s": self.s.max_audio_s}
 
     def warmup(self):
         list(self.model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language="fr",
@@ -96,6 +126,9 @@ class FakeAsr:
 
     def warmup(self):
         pass
+
+    def describe(self):
+        return {"engine": "fake", "text": self.text, "initial_prompt": INITIAL_PROMPT}
 
 
 def build_asr(settings):

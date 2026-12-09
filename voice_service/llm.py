@@ -31,6 +31,12 @@ def template_for(model):
     return "chatml" if model.startswith("qwen3.5") else "auto"
 
 
+# Échantillonnage déterministe. Les pénalités livrées avec le modèle (presence_penalty 1.5) sont
+# faites pour la conversation.
+SAMPLING = {"temperature": 0, "seed": 0, "presence_penalty": 0, "repeat_penalty": 1}
+NUM_PREDICT = 40                 # jetons de réponse au plus (codes courts, cf. schema.CODES)
+
+
 class LlmError(Exception):
     """LLM injoignable, trop lent ou en erreur. Ne modifie jamais l'état du jeu."""
 
@@ -61,12 +67,7 @@ class OllamaEngine:
             path = "/api/chat"
             payload.update(think=False, messages=[{"role": "system", "content": system},
                                                   {"role": "user", "content": user}])
-        payload.update({
-            # Les pénalités livrées avec le modèle (presence_penalty 1.5) sont faites pour la conversation.
-            "options": {"temperature": 0, "seed": 0, "presence_penalty": 0, "repeat_penalty": 1,
-                        "num_ctx": self.s.llm_num_ctx, "num_predict": num_predict,
-                        "num_thread": self.s.llm_threads},
-        })
+        payload["options"] = self.options(num_predict)
         if constrained and self.s.llm_use_format:
             payload["format"] = llm_json_schema()
         kwargs = {} if timeout_s is None else {"timeout": httpx.Timeout(timeout_s, connect=2)}
@@ -86,6 +87,28 @@ class OllamaEngine:
             "out_tokens": data.get("eval_count"), "out_ms": ms("eval_duration"),
         }
 
+    def options(self, num_predict=NUM_PREDICT):
+        return {**SAMPLING, "num_ctx": self.s.llm_num_ctx, "num_predict": num_predict,
+                "num_thread": self.s.llm_threads}
+
+    def describe(self):
+        """Réglages effectifs et empreinte exacte du modèle (un nom comme « qwen3.5:4b » peut
+        désigner des poids différents d'une machine à l'autre)."""
+        info = {"engine": "ollama", "model": self.s.llm_model, "template": self.template,
+                "options": self.options(), "timeout_s": self.s.llm_timeout_s,
+                "json_schema": llm_json_schema() if self.s.llm_use_format else None,
+                "digest": None, "details": None, "ollama_version": None}
+        try:
+            tags = self._client.get("/api/tags", timeout=2).json().get("models", [])
+            names = {self.s.llm_model, self.s.llm_model + ":latest"}
+            found = next((m for m in tags if m.get("name") in names), None)
+            if found:
+                info.update(digest=found.get("digest"), details=found.get("details"))
+            info["ollama_version"] = self._client.get("/api/version", timeout=2).json().get("version")
+        except (httpx.HTTPError, ValueError, AttributeError):
+            pass
+        return info
+
     def prime(self, system, user_prefix, timeout_s=300):
         """Lit la partie fixe du prompt une fois pour toutes.
 
@@ -96,7 +119,7 @@ class OllamaEngine:
         return self._generate(system, user_prefix, timeout_s, 1, False)[1]
 
     def complete(self, system, user, timeout_s=None):
-        return self._generate(system, user, timeout_s, 40, True)
+        return self._generate(system, user, timeout_s, NUM_PREDICT, True)
 
     def available(self):
         """True si Ollama répond et possède le modèle."""
@@ -134,6 +157,9 @@ class FakeLlm:
 
     def available(self):
         return True
+
+    def describe(self):
+        return {"engine": "fake"}
 
 
 def build_confirm_llm(settings):

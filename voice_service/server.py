@@ -3,17 +3,21 @@
     python -m voice_service.server
 
 Processus distinct du jeu : les calculs natifs (CTranslate2) ne peuvent pas bloquer sa boucle
-eventlet. Aucun fichier audio n'est écrit sur disque.
+eventlet. Aucun fichier audio n'est écrit sur disque ici : c'est le jeu qui archive les
+enregistrements du participant (voice_archive.py), avec la trace que renvoie ce service.
 """
+import hashlib
 import logging
+import platform
 import threading
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .asr import AsrError, build_asr
+from .asr import INITIAL_PROMPT, AsrError, build_asr
 from .interpreter import SYSTEM_PROMPT, USER_PREFIX, interpret
 from .llm import LlmError, build_confirm_llm, build_llm
 from .schema import InterpretRequest
@@ -22,6 +26,28 @@ from .settings import Settings
 logger = logging.getLogger("voice_service")
 PRIME_RETRY_S = 5
 CLIENT_HEADER = "x-voice-client"     # en-tête non standard : interdit l'appel direct par un site tiers
+
+
+def _sha256(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _describe(engine):
+    """Réglages d'un moteur, sans jamais lever (moteur de test, Ollama absent...)."""
+    try:
+        return engine.describe() if engine is not None and hasattr(engine, "describe") else None
+    except Exception as exc:                 # noqa: BLE001 — description seulement, jamais bloquante
+        return {"error": type(exc).__name__}
+
+
+def _versions():
+    versions = {"python": platform.python_version()}
+    for name in ("faster_whisper", "ctranslate2", "fastapi", "pydantic"):
+        try:
+            versions[name] = __import__(name).__version__
+        except Exception:                    # noqa: BLE001 — module absent ou sans version
+            versions[name] = None
+    return versions
 
 
 class Gate:
@@ -111,6 +137,20 @@ def create_app(settings=None, asr=None, llm=None, confirm=None):
                 "asr_model": settings.asr_model, "llm_model": settings.llm_model,
                 "llm_confirm_model": settings.llm_confirm_model if confirm is not None else None}
 
+    @app.get("/info")
+    def info(request: Request):
+        """Configuration complète en vigueur (réglages, prompts, versions) : l'archive vocale du jeu
+        la copie dans l'historique de chaque essai."""
+        check_client(request)
+        return {"settings": asdict(settings), "asr_ready": state["asr_ready"], "llm_ready": state["llm_ready"],
+                "asr": _describe(state["asr"]), "llm": _describe(state["llm"]),
+                "confirm": _describe(state["confirm"]),
+                "prompts": {"asr_initial_prompt": INITIAL_PROMPT, "llm_system_prompt": SYSTEM_PROMPT,
+                            "llm_user_prefix": USER_PREFIX,
+                            "sha256": {"asr_initial_prompt": _sha256(INITIAL_PROMPT),
+                                       "llm_system_prompt": _sha256(SYSTEM_PROMPT)}},
+                "versions": _versions()}
+
     @app.post("/asr")
     async def asr_route(request: Request):
         check_client(request)
@@ -130,7 +170,8 @@ def create_app(settings=None, asr=None, llm=None, confirm=None):
         except AsrError as exc:
             raise HTTPException(422, exc.code)
         return {"text": t.text[:settings.max_text_chars], "reason": t.reason, "audio": t.audio, "ms": t.ms,
-                "model": settings.asr_model}
+                "model": settings.asr_model, "segments": t.segments, "speech_s": t.speech_s,
+                "engine": _describe(state["asr"])}
 
     @app.post("/interpret")
     def interpret_route(request: Request, body: InterpretRequest):
@@ -150,6 +191,10 @@ def create_app(settings=None, asr=None, llm=None, confirm=None):
             response.llm_model = settings.llm_model      # tracé dans l'essai : le modèle peut changer
             if confirm is not None:
                 response.confirm_model = settings.llm_confirm_model
+        for entry in response.trace.get("llms", []):
+            key = "llm" if entry["role"] == "main" else "confirm"
+            entry["model"] = settings.llm_model if key == "llm" else settings.llm_confirm_model
+            entry["template"] = getattr(state[key], "template", None)
         if response.reason in ("timeout", "unavailable") and state["llm_ready"]:
             # Point de sauvegarde perdu (Ollama arrêté, redémarré, autre modèle chargé) : on le
             # reconstruit, sinon toutes les phrases suivantes dépasseraient aussi le délai.

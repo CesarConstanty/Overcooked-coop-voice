@@ -12,6 +12,8 @@ from time import time
 
 import requests
 
+from voice_archive import timepoint
+
 logger = logging.getLogger("overcooked.voice")
 
 REQUEST_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
@@ -37,10 +39,15 @@ HEADERS = {"X-Voice-Client": "overcooked"}
 
 
 class VoiceBridge:
-    """Une demande active par joueur : la nouvelle remplace l'ancienne."""
+    """Une demande active par joueur : la nouvelle remplace l'ancienne.
 
-    def __init__(self, get_game, send, base_url=None, http=requests, asr_timeout=15, llm_timeout=15):
-        self._get_game, self._send, self._http = get_game, send, http
+    `on_answer(uid, game, request_id, trace, result, delivered)` (facultatif) est appelé sous le
+    verrou de la partie juste avant la réponse au joueur, avec la trace complète du traitement :
+    c'est ce qu'archive voice_archive.py."""
+
+    def __init__(self, get_game, send, base_url=None, http=requests, asr_timeout=15, llm_timeout=15,
+                 on_answer=None):
+        self._get_game, self._send, self._http, self._on_answer = get_game, send, http, on_answer
         self._url = (base_url or os.getenv("VOICE_SERVICE_URL", "http://127.0.0.1:5055")).rstrip("/")
         self._asr_timeout, self._llm_timeout = (1.5, asr_timeout), (1.5, llm_timeout)
         self._active, self._lock, self._running = {}, threading.Lock(), 0
@@ -52,6 +59,15 @@ class VoiceBridge:
         except (requests.RequestException, ValueError):
             data = {}
         return {"asr": data.get("asr") is True, "llm": data.get("llm") is True}
+
+    def info(self):
+        """Configuration complète du service vocal (/info), ou {"error": ...}. Ne lève jamais."""
+        try:
+            r = self._http.get(self._url + "/info", headers=HEADERS, timeout=(1, 5))
+            data = r.json() if r.status_code == 200 else None
+        except (requests.RequestException, ValueError) as exc:
+            return {"error": type(exc).__name__}
+        return data if isinstance(data, dict) else {"error": "http_%s" % r.status_code}
 
     def begin(self, uid, request_id):
         """Réserve une place. False si trop de demandes sont déjà en cours."""
@@ -71,14 +87,18 @@ class VoiceBridge:
         with self._lock:
             return self._active.get(uid) == request_id
 
-    def run(self, uid, request_id, game, trial_id, audio):
-        """Traite une demande réservée par `begin`. Ne lève jamais."""
+    def run(self, uid, request_id, game, trial_id, audio, trace=None):
+        """Traite une demande réservée par `begin`. Ne lève jamais.
+
+        `trace` (dict, facultatif) reçoit tout le détail du traitement pour l'archive vocale."""
+        trace = {} if trace is None else trace
+        trace.setdefault("timeline", {})
         event = {"request_id": request_id, "time_submitted": self._elapsed(game),
                  "audio_bytes": len(audio), "status": "pending"}
         try:
             with game.lock:
                 game.voice_events.append(event)     # visible dans l'essai même s'il finit avant la réponse
-            result = self._process(uid, request_id, game, trial_id, audio, event)
+            result = self._process(uid, request_id, game, trial_id, audio, event, trace)
         except Exception:
             logger.exception("[VOICE] échec inattendu uid=%s", uid)
             result = self._error("unavailable")
@@ -88,6 +108,12 @@ class VoiceBridge:
         current = self._is_current(uid, request_id)
         event.update(status=result["status"] if current else "cancelled", reason=result.get("reason", ""),
                      message=result.get("message", ""), time_done=self._elapsed(game))
+        if self._on_answer is not None:
+            try:
+                with game.lock:
+                    self._on_answer(uid, game, request_id, trace, result, current)
+            except Exception:
+                logger.exception("[VOICE] archivage du résultat impossible uid=%s", uid)
         if current:
             self.cancel(uid, request_id)
             self._send(uid, "voice_result", {"request_id": request_id, **result})
@@ -97,6 +123,15 @@ class VoiceBridge:
     @staticmethod
     def _elapsed(game):
         return round(time() - getattr(game, "start_time", time()), 3)
+
+    @staticmethod
+    def _primitives(game):
+        """Primitives effectivement poussées à l'agent (forced_recipe, forced_subtask...)."""
+        try:
+            return game.agent_primitives() if hasattr(game, "agent_primitives") else None
+        except Exception:
+            logger.exception("[VOICE] primitives de l'agent illisibles")
+            return None
 
     @staticmethod
     def _error(reason, status="error", **extra):
@@ -129,10 +164,14 @@ class VoiceBridge:
             logger.warning("[VOICE] %s refusé (422) : redémarrer le service vocal ?", path)
         return None, "unavailable"
 
-    def _process(self, uid, request_id, game, trial_id, audio, event):
+    def _process(self, uid, request_id, game, trial_id, audio, event, trace):
+        mark = lambda name: trace["timeline"].__setitem__(name, timepoint(game))
         self._send(uid, "voice_status", {"request_id": request_id, "state": "transcribing"})
+        mark("asr_sent")
         asr, error = self._post("/asr", self._asr_timeout, data=audio,
                                 headers={"Content-Type": "application/octet-stream"})
+        mark("asr_done")
+        trace["asr"] = asr if asr is not None else {"error": error}
         if error:
             return self._error(error)
         text = str(asr.get("text") or "").strip()
@@ -147,8 +186,12 @@ class VoiceBridge:
         config = (getattr(game, "config", None) or {}).get("voice") or {}
         with game.lock:
             context = game.voice_context()
-        data, error = self._post("/interpret", self._llm_timeout, json={
-            "text": text, "context": context, "rules_first": bool(config.get("rules_first", True))})
+        body = {"text": text, "context": context, "rules_first": bool(config.get("rules_first", True))}
+        trace["interpretation"] = {"request": body}
+        mark("interpret_sent")
+        data, error = self._post("/interpret", self._llm_timeout, json=body)
+        mark("interpret_done")
+        trace["interpretation"]["response"] = data if data is not None else {"error": error}
         if error:
             return self._error(error, transcription=text)
         commands = data.get("commands") or []
@@ -164,9 +207,15 @@ class VoiceBridge:
             # Réponse tardive : autre partie, essai terminé ou demande annulée -> rien n'est appliqué.
             if not (self._is_current(uid, request_id) and self._get_game(uid) is game
                     and getattr(game, "_is_active", False) and game.trial_id == trial_id):
+                trace["game"] = {"applied": False, "reason": "stale", "commands": commands}
                 return self._error("stale", "rejected", transcription=text)
+            before = game.public_directives()
+            mark("applied")
             applied, reason = game.apply_voice_commands(commands, request_id)
             directives = game.public_directives() if applied else None
+            trace["game"] = {"applied": applied, "reason": reason, "commands": commands,
+                             "directives_before": before, "directives_after": game.public_directives(),
+                             "agent_primitives": self._primitives(game)}
         if not applied:
             return self._error(reason, "rejected", transcription=text)
         result.update(commands=commands, directives=directives)

@@ -246,8 +246,45 @@ Trois clés ajoutées au JSON de chaque essai (rien n'est retiré ni renommé) :
   modèles employés (`asr_model` ; `llm_model`, vide si les règles ont suffi ; `confirm_model` et sa réponse
   `confirm_raw` si la confirmation est active ; motif `disagreement` quand elle a refusé la consigne).
 
-L'audio n'est jamais écrit sur disque ; **les transcriptions, si**. La page de consentement `index.html`
-n'en parle pas : **texte à compléter et à faire valider avant de vrais participants.**
+### Archive vocale du participant (`voice_archive.py`)
+
+Chaque appui sur la touche vocale (annulé ou non) est archivé dans le dossier du participant :
+
+```
+trajectories/{config_id}/{uid}/Voice/bloc_{step}/essai_{n}/      step, n : ceux du trial_id {uid}_{step}_{n}
+    {trial_id}_historique_vocal.json    l'essai : config du jeu, service vocal (/info), prompts, liste des vocaux
+    {trial_id}_voix_01.webm             l'enregistrement tel que reçu du navigateur (= octets reçus par Whisper)
+    {trial_id}_voix_01.json             tout ce qui a suivi cet appui
+```
+
+- **Historique** : `config` (config de l'essai), `voice_service` (réglages effectifs, empreinte `digest` du
+  modèle Ollama, versions), `prompts` (prompt initial de Whisper, pré-prompt du LLM, empreintes sha256),
+  `code_version` (commit git du jeu, si dépôt git), `attempts` (tentatives : un essai interrompu puis rejoué
+  garde ses vocaux, numérotés à la suite), `recordings` : pour chaque vocal, fichier, date (`recorded_at`),
+  durée (`duration_s` décodée par Whisper, `client_duration_ms` mesurée par le navigateur), ticks et temps
+  de l'essai à l'appui, à la réception et à la réponse, transcription, commandes appliquées.
+- **JSON d'un vocal** : `timeline` (heure murale, temps de l'essai, tick : appui, réception, envoi et retour
+  de l'ASR et du LLM, application, réponse) ; `asr` (texte, tous les segments avec leurs scores, réglages,
+  prompt initial) ; `interpretation` (contexte envoyé, réponse complète, et dans `response.trace` : règles,
+  puis chaque LLM interrogé avec pré-prompt, message, sortie brute, analyse, conclusion, et `decision`) ;
+  `game` (commandes, consignes avant/après, primitives poussées à l'agent) ; `result` (ce que le participant a
+  vu) ; `agent_at_press`, `agent_at_answer` ; `agent_behaviour` : l'agent **tick par tick** (action, position,
+  orientation, objet tenu, intentions, but de déplacement, consignes en vigueur), de la réponse au participant
+  jusqu'au vocal suivant ou la fin de l'essai (`end_reason`).
+- **Statuts** (`status`) : `accepted`, `rejected`, `clarification_required`, `no_command`, `error` (traité) ;
+  `not_delivered` (participant reparti ou Échap pendant le traitement) ; `cancelled` (Échap), `too_short`,
+  `empty`, `game_ended`, `disconnected`, `mic_lost`, `recorder_error` (jamais interprétés, audio gardé s'il
+  existe ; le suivi de l'agent part alors de la réception) ; `busy`, `no_game`, `too_large` (refusés par le
+  serveur) ; `no_audio_received` (appui sans audio reçu) ; `processing` (serveur arrêté pendant le traitement).
+- Le lien avec le JSON d'essai est `request_id` (présent aussi dans `voice_events`) ; le tick correspond à
+  `cur_gameloop` de la trajectoire.
+- Aucune perte silencieuse : écriture atomique ; dossier inaccessible → `trajectories/_backup/Voice/{uid}/`
+  (journal `[VOICE_ARCHIVE_BACKUP]`) ; vocal sans essai identifiable → `_backup/Voice/{uid}/orphelin_*`.
+- Heure murale : hors ligne (Jetson), l'horloge peut dériver ; le tick et le temps de l'essai sont les
+  repères fiables.
+
+**L'audio des participants est désormais écrit sur disque, ainsi que les transcriptions.** La page de
+consentement `index.html` n'en parle pas : **texte à compléter et à faire valider avant de vrais participants.**
 
 ## 6. Vérifier
 

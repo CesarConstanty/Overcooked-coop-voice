@@ -935,6 +935,8 @@ class PlanningGame(OvercookedGame):
         self.directives = PlayerDirectives()
         self.player_intentions_log = []
         self.voice_events = []
+        # Archive vocale de l'essai en cours (voice_archive.VoiceTrialArchive), posée par app.py.
+        self.voice_archive = None
         
         # Initialize trial_id for compatibility
         self.trial_id = None
@@ -1427,6 +1429,10 @@ class PlanningGame(OvercookedGame):
         }
         transition.update(prev_state.to_dict())
         self.trajectory.append(transition)
+        # Suivi de l'agent après un vocal (ne lève jamais : voice_archive.on_tick).
+        archive = getattr(self, "voice_archive", None)
+        if archive is not None:
+            archive.on_tick(self, joint_action)
 
     def _record_partner_blockages(self, prev_state, joint_action):
         """Count the start of each continuous episode where one player blocks the other."""
@@ -1542,6 +1548,42 @@ class PlanningGame(OvercookedGame):
         return {"recipe": d.recipe, "steps": list(d.steps), "ingredients": list(d.ingredients),
                 "avoided_recipe": d.avoided_recipe, "excluded_recipe": d.excluded_recipe,
                 "avoided_steps": list(d.avoided_steps), "avoided_ingredients": list(d.avoided_ingredients)}
+
+    def agent_primitives(self):
+        """Primitives que les consignes en vigueur imposent à l'agent (cf. PlayerDirectives.compile)."""
+        return self.directives.compile(self.available_subtasks())
+
+    def voice_agent_snapshot(self, joint_action=None):
+        """État de l'agent à un instant, pour l'archive vocale (données brutes, JSON pur) :
+        action jouée à ce tick, position, orientation, objet tenu, intentions, but de déplacement,
+        consignes en vigueur."""
+        agent_id = self.planning_agent_id
+        players = getattr(self, "players", None) or []
+        index = players.index(agent_id) if agent_id in players else int(agent_id[-1])
+        player = self.state.players[index]
+        held = player.get_object() if player.has_object() else None
+        policy = self.npc_policies.get(agent_id)
+        intentions = getattr(policy, "intentions", None) or {}
+        try:
+            motion_goal = self.get_motion_goal(agent_id)
+        except Exception:
+            motion_goal = None
+        snapshot = {
+            "tick": self.curr_tick,
+            "time_elapsed": round(time() - self.start_time, 3),
+            "position": list(player.position),
+            "orientation": list(player.orientation),
+            "held": None if held is None else {
+                "name": held.name,
+                **({"ingredients": list(held.ingredients)} if hasattr(held, "ingredients") else {})},
+            "intentions": {k: (list(v) if isinstance(v, tuple) else v) for k, v in intentions.items()},
+            "motion_goal": motion_goal,
+            "directives": self.public_directives(),
+        }
+        if joint_action is not None:
+            action = joint_action[index]
+            snapshot["action"] = list(action) if isinstance(action, tuple) else action
+        return snapshot
 
     def _planning_policy(self):
         # La communication bidirectionnelle doit être activée dans la config, sinon on ignore.

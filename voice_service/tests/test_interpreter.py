@@ -230,3 +230,47 @@ def test_rules_need_no_confirmation():
     second = FakeLlm(llm_reply("rien"))
     r = interpret("Fais la soupe oignon tomate", CTX, FakeLlm(), confirm=second)
     assert r.status == "accepted" and r.source == "rules" and second.calls == []
+
+
+# --- Trace de la décision (archive vocale du jeu) ----------------------------------------------
+
+def test_trace_of_the_rules_path():
+    r = interpret("Fais la soupe oignon tomate", CTX, FakeLlm())
+    assert r.trace["decision"] == "rules" and r.trace["llms"] == []
+    assert r.trace["rules"]["matched"] and r.trace["rules"]["output"]["intent"] == "command"
+
+
+def test_trace_keeps_prompt_raw_answer_and_resolution():
+    r = interpret(ASKED, CTX, FakeLlm(llm_reply("faire 1o1t", "faire servir")), rules_first=False)
+    [main] = r.trace["llms"]
+    assert main["role"] == "main" and main["system_prompt"] == SYSTEM_PROMPT
+    assert main["user_message"].endswith(json.dumps(ASKED, ensure_ascii=False))
+    assert main["raw"] == llm_reply("faire 1o1t", "faire servir") and main["parsed"]["intent"] == "command"
+    assert main["resolution"]["status"] == "accepted" and r.trace["decision"] == "llm"
+    json.dumps(r.model_dump())                   # sérialisable tel quel
+
+
+def test_trace_keeps_the_second_model_even_when_it_did_not_count():
+    """Le premier n'applique rien : la réponse du second n'est pas utilisée, mais elle est archivée."""
+    r = interpret("tu peux faire la grande tomate", CTX, FakeLlm(llm_reply("rien")),
+                  confirm=FakeLlm(llm_reply("faire 1o1t")))
+    main, second = r.trace["llms"]
+    assert (main["role"], second["role"]) == ("main", "confirm") and r.confirm_raw is None
+    assert second["raw"] == llm_reply("faire 1o1t") and second["resolution"]["status"] == "accepted"
+
+
+@pytest.mark.parametrize("second_reply,decision", [
+    (llm_reply("faire servir", "faire 1o1t"), "llm_confirmed"),
+    (llm_reply("faire 2o1t", "faire servir"), "confirm_disagreement"),
+    (LlmError("timeout"), "confirm_unavailable"),
+])
+def test_trace_says_how_the_confirmation_decided(second_reply, decision):
+    r = interpret(ASKED, CTX, FakeLlm(llm_reply("faire 1o1t", "faire servir")), confirm=FakeLlm(second_reply))
+    assert r.trace["decision"] == decision
+
+
+def test_trace_of_an_invalid_answer():
+    r = interpret(ASKED, CTX, FakeLlm("pas du json"), rules_first=False)
+    [main] = r.trace["llms"]
+    assert r.trace["decision"] == "llm_error" and main["error"].startswith("ValueError")
+    assert main["resolution"]["reason"] == "invalid_output" and main["parsed"] is None

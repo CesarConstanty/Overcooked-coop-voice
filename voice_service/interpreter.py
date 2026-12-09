@@ -146,15 +146,31 @@ def resolve(output, context):
 
 
 def _ask(llm, text, timeout_s):
-    """Réponse d'un modèle : {raw, metrics, output, error} ; ne lève pas."""
-    answer = {"raw": None, "metrics": {}, "output": None, "error": None}
+    """Réponse d'un modèle : {user_message, raw, metrics, parsed, grounded, output, error} ; ne lève pas."""
+    answer = {"user_message": build_user_message(text), "raw": None, "metrics": {}, "parsed": None,
+              "grounded": None, "output": None, "error": None}
     try:
-        answer["raw"], answer["metrics"] = llm.complete(SYSTEM_PROMPT, build_user_message(text), timeout_s)
+        answer["raw"], answer["metrics"] = llm.complete(SYSTEM_PROMPT, answer["user_message"], timeout_s)
         output = parse_llm_output(answer["raw"])
-        answer["output"] = output if grounded(output, text) else LlmOutput(intent="clarify", commands=[])
+        answer["parsed"], answer["grounded"] = output.model_dump(), grounded(output, text)
+        answer["output"] = output if answer["grounded"] else LlmOutput(intent="clarify", commands=[])
     except (LlmError, ValueError) as exc:
         answer["error"] = exc
     return answer
+
+
+def _outcome(response):
+    return response.model_dump(include={"status", "reason", "message", "commands"})
+
+
+def _llm_trace(role, answer, context):
+    """Ce qu'un modèle a reçu, répondu, et ce que Python en a conclu (archive vocale du jeu)."""
+    error = answer["error"]
+    return {"role": role, "system_prompt": SYSTEM_PROMPT, "user_message": answer["user_message"],
+            "raw": answer["raw"], "parsed": answer["parsed"], "grounded": answer["grounded"],
+            "error": None if error is None else "%s: %s" % (type(error).__name__, error),
+            "resolution": _outcome(_failure(error) if error else resolve(answer["output"], context)),
+            "metrics": answer["metrics"]}
 
 
 def _failure(exc):
@@ -180,8 +196,15 @@ def interpret(text, context, llm, rules_first=True, timeout_s=None, confirm=None
     if not text:
         return InterpretResponse(status="no_command", reason="empty", message=MESSAGES["empty"])
 
-    output = rules.match(text) if rules_first or rules.is_open_question(text) else None
+    open_question = rules.is_open_question(text)
+    output = rules.match(text) if rules_first or open_question else None
     source, raw, confirm_raw, metrics = "rules", None, None, {}
+    # Trace complète de la décision : règles, puis chaque modèle interrogé (même quand sa réponse
+    # n'a finalement pas compté), puis le chemin qui a tranché.
+    trace = {"rules_first": rules_first, "open_question": open_question,
+             "rules": {"tried": rules_first or open_question, "matched": output is not None,
+                       "output": output.model_dump() if output is not None else None},
+             "llms": [], "decision": "rules"}
     if output is not None:
         response = resolve(output, context)
     else:
@@ -196,16 +219,25 @@ def interpret(text, context, llm, rules_first=True, timeout_s=None, confirm=None
                 second = pending.result()
         raw, metrics = main["raw"], main["metrics"]
         response = _failure(main["error"]) if main["error"] else resolve(main["output"], context)
+        trace["llms"].append(_llm_trace("main", main, context))
+        trace["decision"] = "llm_error" if main["error"] else "llm"
+        if confirm is not None:
+            trace["llms"].append(_llm_trace("confirm", second, context))
         if confirm is not None and response.status == "accepted":
             confirm_raw = second["raw"]
             metrics = {**metrics, **{"confirm_" + k: v for k, v in second["metrics"].items()}}
             if isinstance(second["error"], LlmError):
                 response = _failure(second["error"])          # non confirmée : rien n'est appliqué
+                trace["decision"] = "confirm_unavailable"
             elif second["error"] or not _same(response, resolve(second["output"], context)):
                 response = InterpretResponse(status="clarification_required", reason="disagreement",
                                              message=MESSAGES["disagreement"])
+                trace["decision"] = "confirm_disagreement"
+            else:
+                trace["decision"] = "llm_confirmed"
     response.source = source
     response.llm_raw = raw
     response.confirm_raw = confirm_raw
     response.timings_ms = {"interpret": round((time.perf_counter() - start) * 1000), **metrics}
+    response.trace = trace
     return response

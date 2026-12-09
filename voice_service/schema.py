@@ -225,3 +225,5 @@ class InterpretResponse(BaseModel):
     confirm_raw: Optional[str] = None
     confirm_model: Optional[str] = None
     timings_ms: dict = Field(default_factory=dict)
+    # Détail de la décision (règles, prompts, sorties brutes de chaque modèle), pour l'archive vocale.
+    trace: dict = Field(default_factory=dict)

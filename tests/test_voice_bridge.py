@@ -161,3 +161,61 @@ def test_unexpected_exception_is_contained():
     game.voice_context = lambda: 1 / 0
     _, sent, _ = run(Http(), game)
     assert result(sent)["status"] == "error" and game.voice_events[0]["status"] == "error"
+
+
+# --- Trace transmise à l'archive vocale ---------------------------------------------------------
+
+def run_traced(http, game=None):
+    game, answers = game or Game(), []
+    game.curr_tick = 7
+    game.agent_primitives = lambda: {"forced_subtask": "serve"}
+    bridge = VoiceBridge(lambda uid: game, lambda *a: None, http=http,
+                         on_answer=lambda *args: answers.append((args, game.lock.locked())))
+    bridge.begin("u", "req-00001")
+    trace = {}
+    bridge.run("u", "req-00001", game, "u_0_0", b"audio", trace)
+    return trace, answers
+
+
+def test_trace_of_an_applied_command():
+    trace, answers = run_traced(Http())
+    [((uid, game, request_id, passed, result, delivered), locked)] = answers
+    assert locked and passed is trace and delivered and result["status"] == "accepted"
+    assert set(trace["timeline"]) == {"asr_sent", "asr_done", "interpret_sent", "interpret_done", "applied"}
+    assert trace["timeline"]["applied"]["tick"] == 7
+    assert trace["asr"]["text"] == "sers" and trace["interpretation"]["response"] == OK
+    assert trace["interpretation"]["request"]["context"] == {"orders": [], "subtasks": ["serve"]}
+    assert trace["game"]["applied"] and trace["game"]["commands"] == OK["commands"]
+    assert trace["game"]["directives_after"] == {"steps": ["serve"]}
+    assert trace["game"]["agent_primitives"] == {"forced_subtask": "serve"}
+
+
+def test_trace_of_failures():
+    trace, answers = run_traced(Http(asr=requests.ConnectionError()))
+    assert trace["asr"] == {"error": "unavailable"} and "interpretation" not in trace
+    assert answers[0][0][4]["reason"] == "unavailable"
+    game = Game()
+    game.answer = (False, "recipe_not_ordered")
+    trace, _ = run_traced(Http(), game)
+    assert trace["game"]["applied"] is False and trace["game"]["reason"] == "recipe_not_ordered"
+
+
+def test_archive_failure_never_blocks_the_answer():
+    game, sent = Game(), []
+    bridge = VoiceBridge(lambda uid: game, lambda uid, e, p: sent.append((e, p)), http=Http(),
+                         on_answer=lambda *a: 1 / 0)
+    bridge.begin("u", "req-00001")
+    bridge.run("u", "req-00001", game, "u_0_0", b"audio")
+    assert result(sent)["status"] == "accepted" and not game.lock.locked()
+
+
+def test_service_info():
+    class Info(Http):
+        def get(self, url, **kw):
+            return Response({"settings": {"llm_model": "m"}}) if url.endswith("/info") else Response(status=500)
+    assert VoiceBridge(lambda uid: None, lambda *a: None, http=Info()).info()["settings"]["llm_model"] == "m"
+
+    class Down(Http):
+        def get(self, url, **kw):
+            raise requests.ConnectionError()
+    assert VoiceBridge(lambda uid: None, lambda *a: None, http=Down()).info() == {"error": "ConnectionError"}

@@ -122,3 +122,27 @@ def test_confirmation_model_is_prepared_used_and_traced(monkeypatch):
 
 def test_no_confirmation_by_default():
     assert client().get("/health").json()["llm_confirm_model"] is None
+
+
+def test_asr_returns_engine_settings():
+    r = client().post("/asr", content=b"x", headers=H).json()
+    assert r["engine"]["engine"] == "fake" and "segments" in r and "speech_s" in r
+
+
+def test_interpret_trace_names_each_model(monkeypatch):
+    monkeypatch.setenv("VOICE_LLM_CONFIRM_MODEL", "gemma4:e4b")
+    c = client(llm=FakeLlm('["faire servir"]'), confirm=FakeLlm('["rien"]'))
+    body = {"text": "tu veux bien t'occuper du service", "context": {"orders": [], "subtasks": ["serve"]}}
+    r = c.post("/interpret", json=body, headers=H).json()
+    assert [(e["role"], e["model"]) for e in r["trace"]["llms"]] == [
+        ("main", Settings().llm_model), ("confirm", "gemma4:e4b")]
+    assert r["trace"]["decision"] == "confirm_disagreement"
+
+
+def test_info_gives_settings_prompts_and_versions():
+    c = client()
+    assert c.get("/info").status_code == 403
+    r = c.get("/info", headers=H).json()
+    assert r["settings"]["llm_model"] == Settings().llm_model and r["confirm"] is None
+    assert r["prompts"]["llm_system_prompt"].strip() and r["prompts"]["asr_initial_prompt"].strip()
+    assert len(r["prompts"]["sha256"]["llm_system_prompt"]) == 64 and r["versions"]["python"]

@@ -3,6 +3,10 @@
 //
 // L'audio part en HTTP (/voice/submit), jamais par le socket du jeu : un message trop gros le
 // fermerait et interromprait l'essai. La réponse revient par `voice_status` / `voice_result`.
+//
+// Archive (voice_archive.py) : chaque appui est signalé au serveur (`voice_record_start`), et tout
+// enregistrement lui est envoyé, même annulé ou trop court (X-Voice-Outcome ≠ submitted : archivé,
+// jamais interprété). Un enregistrement sans aucun son est signalé par `voice_record_end`.
 $(function () {          // script chargé dans <head> : #config n'existe qu'une fois la page lue
     'use strict';
 
@@ -34,6 +38,9 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
     var stream = null, recorder = null, chunks = [], stopTimer = null, resultTimer = null;
     var current = null;          // identifiant de la demande en attente de réponse
     var discard = false;         // enregistrement annulé
+    var discardReason = null;    // motif de l'annulation, archivé avec l'enregistrement
+    var recording = null;        // enregistrement en cours : {id, start, stop} (performance.now())
+    var KEEPALIVE_MAX = 60000;   // au-delà, `keepalive` est refusé par le navigateur (64 Ko en tout)
     var inGame = false, serviceReady = false, state = 'idle';
     var audioContext = null, meterId = null;
 
@@ -143,7 +150,7 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
             stream = s;
             var track = s.getAudioTracks()[0];
             track.addEventListener('ended', function () {      // micro débranché
-                if (stream === s) { cancelRecording(); closeMic(); micError({ name: 'NotFoundError' }); }
+                if (stream === s) { cancelRecording('mic_lost'); closeMic(); micError({ name: 'NotFoundError' }); }
             });
             storage(DEVICE_KEY, track.getSettings().deviceId || '');
             el('voice-mic-message').textContent = 'Parle : la barre doit bouger.';
@@ -203,12 +210,13 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
         var type = types.find(function (t) { return MediaRecorder.isTypeSupported(t); });
         chunks = [];
         discard = false;
+        discardReason = null;
         try {
             mute(false);
             recorder = new MediaRecorder(stream, Object.assign({ audioBitsPerSecond: 32000 }, type ? { mimeType: type } : {}));
             recorder.ondataavailable = function (e) { if (e.data && e.data.size) { chunks.push(e.data); } };
             recorder.onstop = finishRecording;
-            recorder.onerror = function () { cancelRecording(); setState('error', 'L\'enregistrement a échoué.'); };
+            recorder.onerror = function () { cancelRecording('recorder_error'); setState('error', 'L\'enregistrement a échoué.'); };
             recorder.start();
         } catch (error) {
             recorder = null;
@@ -216,32 +224,61 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
             setState('error', 'L\'enregistrement a échoué.');
             return;
         }
+        // L'identifiant naît à l'appui : le serveur horodate l'appui au tick près.
+        recording = { id: newId(), start: performance.now(), stop: null };
+        socket.emit('voice_record_start', { request_id: recording.id });
         stopTimer = setTimeout(stopRecording, MAX_MS);
         setState('recording', HOTKEY.toUpperCase() + ' pour terminer, Échap pour annuler.', '');
     }
 
     function stopRecording() {
         clearTimeout(stopTimer);
+        if (recording && recording.stop === null) { recording.stop = performance.now(); }
         if (recorder && recorder.state !== 'inactive') { recorder.stop(); }
     }
 
-    function cancelRecording() {
+    // reason : cancelled (Échap) | game_ended | disconnected | mic_lost | recorder_error
+    function cancelRecording(reason) {
+        if (recorder) { discardReason = discardReason || reason || 'cancelled'; }
         discard = true;
         stopRecording();
     }
 
-    function finishRecording() {
-        var blob = new Blob(chunks, { type: (recorder && recorder.mimeType) || 'audio/webm' });
-        recorder = null;
-        chunks = [];
-        mute(true);
-        if (discard || !inGame) { refreshIdle(); return; }
-        if (blob.size < 800) { setState('no_command', 'Je n\'ai rien entendu.'); return; }
-        submit(blob);
+    function headers(id, mime, outcome, durationMs) {
+        return { 'Content-Type': 'application/octet-stream', 'X-Voice-Request-Id': id, 'X-Voice-Outcome': outcome,
+                 'X-Voice-Mime': mime, 'X-Voice-Duration-Ms': durationMs === null ? '' : String(durationMs) };
     }
 
-    function submit(blob) {
-        var id = newId();
+    // Enregistrement non interprété : envoyé pour l'archive seulement, sans rien montrer au joueur.
+    function archiveOnly(rec, blob, mime, outcome, durationMs) {
+        if (!rec) { return; }
+        if (!blob.size) {
+            socket.emit('voice_record_end', { request_id: rec.id, outcome: outcome === 'too_short' ? 'empty' : outcome,
+                                              duration_ms: durationMs, mime: mime });
+            return;
+        }
+        // keepalive : l'envoi survit au changement de page de fin d'essai.
+        fetch('voice/submit', {
+            method: 'POST', credentials: 'same-origin', body: blob, keepalive: blob.size < KEEPALIVE_MAX,
+            headers: headers(rec.id, mime, outcome, durationMs)
+        }).catch(function () { /* archive seulement : rien à montrer au joueur */ });
+    }
+
+    function finishRecording() {
+        var mime = (recorder && recorder.mimeType) || 'audio/webm';
+        var blob = new Blob(chunks, { type: mime });
+        var rec = recording;
+        var durationMs = rec ? Math.round((rec.stop === null ? performance.now() : rec.stop) - rec.start) : null;
+        recorder = null;
+        recording = null;
+        chunks = [];
+        mute(true);
+        if (discard || !inGame) { archiveOnly(rec, blob, mime, discardReason || 'game_ended', durationMs); refreshIdle(); return; }
+        if (blob.size < 800) { archiveOnly(rec, blob, mime, 'too_short', durationMs); setState('no_command', 'Je n\'ai rien entendu.'); return; }
+        submit(rec ? rec.id : newId(), blob, mime, durationMs);
+    }
+
+    function submit(id, blob, mime, durationMs) {
         current = id;
         setState('sending', '');
         resultTimer = setTimeout(function () {
@@ -249,7 +286,7 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
         }, RESULT_TIMEOUT_MS);
         fetch('voice/submit', {
             method: 'POST', credentials: 'same-origin', body: blob,
-            headers: { 'Content-Type': 'application/octet-stream', 'X-Voice-Request-Id': id }
+            headers: headers(id, mime, 'submitted', durationMs)
         }).then(function (r) {
             if (r.status === 202 || current !== id) { return; }
             dropRequest();
@@ -290,9 +327,9 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
         }
     });
 
-    function leaveGame() {
+    function leaveGame(reason) {
         inGame = false;
-        cancelRecording();
+        cancelRecording(typeof reason === 'string' ? reason : 'game_ended');
         dropRequest();
         el('voice-directives').textContent = '';
         el('voice-panel').style.display = 'none';
@@ -306,10 +343,10 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
         el('voice-panel').style.display = '';
         refreshIdle();
     });
-    socket.on('reset_game', function () { cancelRecording(); dropRequest(); el('voice-directives').textContent = ''; });
+    socket.on('reset_game', function () { cancelRecording('game_ended'); dropRequest(); el('voice-directives').textContent = ''; });
     socket.on('end_game', function () { leaveGame(); closeMic(); });
     socket.on('end_lobby', leaveGame);
-    socket.on('disconnect', leaveGame);
+    socket.on('disconnect', function () { leaveGame('disconnected'); });
     window.addEventListener('pagehide', closeMic);
 
     // addEventListener natif : disable_key_listener() retire TOUS les keydown jQuery du document.
@@ -319,7 +356,7 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
             e.preventDefault();
             toggle();
         } else if (e.key === 'Escape') {
-            if (recorder) { cancelRecording(); }
+            if (recorder) { cancelRecording('cancelled'); }
             else if (current) { dropRequest(); refreshIdle(); }
         }
     });

@@ -37,6 +37,7 @@ from game import OvercookedGame, OvercookedTutorial, Game, OvercookedPsiturk, Pl
 import game
 from page_tracker import PageTracker
 from voice_bridge import MAX_AUDIO_BYTES, REQUEST_ID, VoiceBridge
+from voice_archive import CLIENT_OUTCOMES, SUBMITTED, VoiceTrialArchive, save_orphan
 from player_directives import command_scope_name
 
 # Thoughts -- where I'll log potential issues/ideas as they come up
@@ -781,6 +782,7 @@ def _create_game(user_id, game_name, params={}):
         USER_ACTIVE_SID[user_id] = request.sid
         game.activate()
         ACTIVE_GAMES.add(game.id)
+        _voice_archive_open(game)
 # Déclenche l'évènement pour lancer la partie qui est écouté par planning.js
 # va également déclencher play_game qui permet de mettre à jour la partie
         emit('start_game', {"spectating": spectating,
@@ -2625,7 +2627,92 @@ def _voice_send(uid, event, payload):
         socketio.emit(event, payload, room=sid)
 
 
-VOICE = VoiceBridge(get_game=get_curr_game, send=_voice_send)
+def _voice_on_answer(uid, game, request_id, trace, result, delivered):
+    """Fin du traitement d'un vocal (sous le verrou de la partie) : trace complète vers l'archive."""
+    archive = _voice_archive_for(uid, request_id, game)
+    if archive is None:
+        logger.warning("[VOICE_ARCHIVE] résultat sans archive uid=%s request=%s", uid, request_id)
+        return
+    archive.answered(request_id, game, trace, result, delivered)
+
+
+VOICE = VoiceBridge(get_game=get_curr_game, send=_voice_send, on_answer=_voice_on_answer)
+
+# Archives vocales récentes par participant : celle de l'essai en cours et les précédentes, pour
+# ranger dans le bon essai un vocal qui arrive après la fin de celui-ci (enregistrement coupé par
+# la fin de l'essai, réponse tardive du service vocal).
+VOICE_ARCHIVES = {}
+VOICE_ARCHIVES_KEPT = 3
+
+
+def _voice_archive_open(game):
+    """Archive vocale de l'essai qui commence (voix activée seulement). Ne lève jamais."""
+    if not isinstance(game, PlanningGame) or not game.voice_enabled():
+        return
+    try:
+        archive = VoiceTrialArchive.for_game(game)
+    except Exception:
+        logger.exception("[VOICE_ARCHIVE] archive non créée uid=%s trial=%s",
+                         getattr(game, "participant_uid", None), getattr(game, "trial_id", None))
+        return
+    game.voice_archive = archive
+    kept = VOICE_ARCHIVES.setdefault(game.participant_uid, [])
+    kept.append(archive)
+    del kept[:-VOICE_ARCHIVES_KEPT]
+    socketio.start_background_task(_voice_archive_describe, archive)
+
+
+def _voice_archive_describe(archive):
+    """Réglages, prompts et versions du service vocal, copiés dans l'historique de l'essai."""
+    archive.set_service_info(VOICE.info())
+
+
+def _voice_archive_for(uid, request_id, game=None):
+    """Archive d'un vocal : celle qui le connaît déjà (essai terminé compris), sinon celle de
+    l'essai en cours. None si aucune (le vocal est alors gardé en secours, cf. save_orphan)."""
+    for archive in reversed(VOICE_ARCHIVES.get(uid, [])):
+        if request_id in archive.records:
+            return archive
+    archive = getattr(game, "voice_archive", None)
+    return archive if archive is not None and not archive.closed else None
+
+
+def _voice_archive_checkpoint(game):
+    archive = getattr(game, "voice_archive", None)
+    if archive is not None:
+        archive.checkpoint()
+
+
+def _voice_archive_close(game, completed):
+    archive = getattr(game, "voice_archive", None)
+    if archive is not None:
+        archive.close(game, completed)
+
+
+def _locked(game, fn, *args):
+    """Appelle fn sous le verrou de la partie quand elle existe encore."""
+    if game is None:
+        return fn(*args)
+    with game.lock:
+        return fn(*args)
+
+
+# Refus HTTP d'un vocal : texte que static/js/voice.js (submit) affiche alors au participant.
+VOICE_REFUSAL_SEEN = {"too_large": "Enregistrement trop long.", "busy": "Service vocal occupé, réessaie.",
+                      "no_game": "Envoi impossible. Utilise les boutons."}
+
+
+def _voice_request_id(value):
+    return value if isinstance(value, str) and REQUEST_ID.match(value) else None
+
+
+def _voice_duration_ms(value):
+    """Durée d'enregistrement mesurée par le navigateur (ms), None si absente ou aberrante."""
+    try:
+        ms = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    return ms if 0 <= ms <= 3600 * 1000 else None
 
 
 def _voice_game():
@@ -2651,25 +2738,88 @@ def voice_health():
 @app.route('/voice/submit', methods=['POST'])
 def voice_submit():
     """Reçoit un enregistrement. HTTP et non Socket.IO : un message trop gros fermerait le socket de
-    jeu, donc interromprait l'essai. La réponse arrive ensuite par `voice_result`."""
+    jeu, donc interromprait l'essai. La réponse arrive ensuite par `voice_result`.
+
+    L'audio est archivé dès réception, avant tout traitement (voice_archive.py). Un enregistrement
+    annulé ou trop court arrive aussi (en-tête X-Voice-Outcome ≠ submitted) : archivé, jamais traité."""
     uid, game = _voice_game()
     if uid is None:
         return jsonify(error='no_user'), 403
     request_id = request.headers.get('X-Voice-Request-Id', '')
     if not REQUEST_ID.match(request_id):        # en-tête non standard : bloque aussi l'appel par un site tiers
         return jsonify(error='bad_request'), 400
-    if game is None or not game._is_active:
-        return jsonify(error='no_game'), 409
+    outcome = request.headers.get('X-Voice-Outcome', SUBMITTED)
+    if outcome not in CLIENT_OUTCOMES:
+        return jsonify(error='bad_request'), 400
+    mime = request.headers.get('X-Voice-Mime', '')[:100] or None
+    duration_ms = _voice_duration_ms(request.headers.get('X-Voice-Duration-Ms'))
+    # Partie courante même terminée ou sans voix : l'enregistrement doit trouver son essai.
+    current = get_curr_game(uid)
+    archive = _voice_archive_for(uid, request_id, current)
     size = request.content_length
     if not size:
+        if archive is not None:
+            _locked(current, archive.receive, request_id, current, None, mime, "empty", duration_ms)
         return jsonify(error='empty'), 411
     if size > MAX_AUDIO_BYTES:
+        if archive is not None:
+            _locked(current, archive.refuse, request_id, current, "too_large", VOICE_REFUSAL_SEEN["too_large"])
         return jsonify(error='too_long'), 413
     audio = request.get_data(cache=False)
+    if archive is not None:
+        _locked(current, archive.receive, request_id, current, audio, mime, outcome, duration_ms)
+    else:
+        user = get_current_user()
+        config_id = ((user.config or {}).get('config_id') if user is not None else None)
+        last = VOICE_ARCHIVES.get(uid, [])
+        save_orphan(uid, config_id, request_id, audio, mime, outcome, duration_ms,
+                    "aucun essai vocal en cours" + (" (dernier essai : %s)" % last[-1].trial_id if last else ""))
+    if outcome != SUBMITTED:
+        return jsonify(archived=True), 200
+    if game is None or not game._is_active:
+        if archive is not None:
+            _locked(current, archive.refuse, request_id, current, "no_game", VOICE_REFUSAL_SEEN["no_game"])
+        return jsonify(error='no_game'), 409
     if not VOICE.begin(uid, request_id):
+        if archive is not None:
+            _locked(game, archive.refuse, request_id, game, "busy", VOICE_REFUSAL_SEEN["busy"])
         return jsonify(error='busy'), 503
-    socketio.start_background_task(VOICE.run, uid, request_id, game, game.trial_id, audio)
+    socketio.start_background_task(VOICE.run, uid, request_id, game, game.trial_id, audio, {})
     return jsonify(request_id=request_id), 202
+
+
+@socketio.on('voice_record_start')
+def on_voice_record_start(data):
+    """Appui sur la touche vocale : horodaté au tick près, avant que l'audio n'arrive. Clôt le
+    suivi de l'agent attaché au vocal précédent."""
+    user = get_current_user()
+    request_id = _voice_request_id((data or {}).get('request_id') if isinstance(data, dict) else None)
+    if user is None or request_id is None:
+        return
+    game = get_curr_game(user.uid)
+    archive = getattr(game, 'voice_archive', None)
+    if archive is None or archive.closed:
+        logger.warning("[VOICE_ARCHIVE] appui hors essai vocal uid=%s request=%s", user.uid, request_id)
+        return
+    _locked(game, archive.press, request_id, game)
+
+
+@socketio.on('voice_record_end')
+def on_voice_record_end(data):
+    """Enregistrement terminé sans aucun son à envoyer : l'appui reste tracé dans l'archive."""
+    user = get_current_user()
+    data = data if isinstance(data, dict) else {}
+    request_id = _voice_request_id(data.get('request_id'))
+    if user is None or request_id is None:
+        return
+    outcome = data.get('outcome') if data.get('outcome') in CLIENT_OUTCOMES else 'empty'
+    game = get_curr_game(user.uid)
+    archive = _voice_archive_for(user.uid, request_id, game)
+    if archive is None:
+        logger.warning("[VOICE_ARCHIVE] fin d'enregistrement sans archive uid=%s request=%s", user.uid, request_id)
+        return
+    _locked(game, archive.receive, request_id, game, None, data.get('mime'), outcome,
+            _voice_duration_ms(data.get('duration_ms')))
 
 
 @socketio.on('voice_cancel')
@@ -2900,6 +3050,12 @@ def flush_active_trials(reason="shutdown"):
             trial_save_routine(data, completed=False)
         except Exception:
             logger.exception("[SHUTDOWN_FLUSH] échec de sauvegarde de l'essai actif id=%s", game_id)
+        try:
+            game = get_game(game_id)
+            if game is not None:
+                _voice_archive_close(game, completed=False)
+        except Exception:
+            logger.exception("[SHUTDOWN_FLUSH] archive vocale non close id=%s", game_id)
 
 
 def _on_shutdown(reason="atexit"):
@@ -3001,6 +3157,9 @@ def play_game(game, fps=15):
             if not isinstance(data, dict):
                 data = {}
             trial_save_routine(data)
+            # reset() a déjà activé l'essai suivant : nouvelle archive vocale.
+            _voice_archive_close(game, completed=True)
+            _voice_archive_open(game)
             socketio.emit('reset_game', {
                 "state": game.to_json(),
                 "timeout": game.reset_timeout,
@@ -3018,6 +3177,7 @@ def play_game(game, fps=15):
             _frame += 1
             if _frame % TRAJECTORY_CHECKPOINT_EVERY == 0:
                 _write_trajectory_checkpoint(game)
+                _voice_archive_checkpoint(game)
         socketio.sleep(1 / fps)
     with game.lock:
 
@@ -3030,6 +3190,7 @@ def play_game(game, fps=15):
         # conserve les données partielles hors du chemin canonique pour que
         # l'essai reste rejouable au lieu d'être considéré comme « joué ».
         trial_save_routine(data, completed=(status == Game.Status.DONE))
+        _voice_archive_close(game, completed=(status == Game.Status.DONE))
         # L'essai est sauvegardé (canonique ou _interrupted/) : le checkpoint devient
         # redondant, on le retire.
         _clear_trajectory_checkpoint(game)
