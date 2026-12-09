@@ -1,0 +1,83 @@
+{% extends "tutorial_bidirectionnelle_base.html" %}
+{#- Bloc Bidirectionnelle_Distale : consignes de RECETTE seulement (player_commands = distal). -#}
+
+{% block page_title %}Tutoriel : consignes de recette{% endblock %}
+
+{% block heading %}Tutoriel : dis à l'agent <span>quelle soupe</span> préparer{% endblock %}
+
+{% block content %}
+<section class="card">
+  <h2>Ce qui change dans ce bloc</h2>
+  <p>Dans ce bloc, tu peux indiquer à l'agent la <strong>soupe</strong> sur laquelle travailler, parmi les commandes
+    en cours{% if voice_enabled %}, avec les boutons ou à la voix{% endif %}.</p>
+  <div class="warning-box">L'agent organise toujours lui-même les <strong>étapes</strong> (apporter les ingrédients,
+    {% if cutting_enabled %}découper, {% endif %}remplir la marmite, servir) : dans ce bloc, il ne prend pas de consigne d'étape.</div>
+</section>
+
+<section class="card">
+  <h2>Avec les boutons</h2>
+  <p>À droite de la cuisine, la zone <strong>Distale</strong> affiche les soupes commandées, par exemple :</p>
+  <div class="panel" aria-hidden="true">
+    <div class="label">Distale</div>
+    <div class="slots">
+      <div class="slot soup"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_0_onion_3.png" data-size="48"></span></div>
+      <div class="slot soup selected"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_1_onion_1.png" data-size="48"></span></div>
+      <div class="slot soup"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_2_onion_0.png" data-size="48"></span></div>
+    </div>
+  </div>
+  <ul>
+    <li><strong>Clique sur une soupe</strong> : l'agent prépare cette soupe. Le bouton choisi est
+      <strong>encadré en bleu</strong> (ici : la soupe mixte).</li>
+    <li><strong>Clique à nouveau sur la même soupe</strong> pour annuler : l'agent choisit de nouveau lui-même.</li>
+    <li>Une seule soupe à la fois. Si cette soupe n'est plus commandée, la consigne s'annule toute seule.</li>
+  </ul>
+</section>
+
+{% if voice_enabled %}
+<section class="card">
+  <h2>Avec la voix</h2>
+  <p>Appuie sur <kbd>{{ voice_hotkey }}</kbd> (ou sur le bouton <strong>🎤 Parler</strong> sous la cuisine), dis ta consigne,
+    puis appuie de nouveau sur <kbd>{{ voice_hotkey }}</kbd> pour terminer ({{ voice_max_s }} secondes au maximum).
+    <kbd>Échap</kbd> annule l'enregistrement.</p>
+
+  <p>Le nom des soupes :</p>
+  <div class="items">
+    <div class="item"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_0_onion_1.png" data-size="40"></span>
+      <div><strong>petite soupe à l'oignon</strong><small>1 oignon</small></div></div>
+    <div class="item"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_0_onion_2.png" data-size="40"></span>
+      <div><strong>soupe aux oignons</strong><small>2 oignons</small></div></div>
+    <div class="item"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_0_onion_3.png" data-size="40"></span>
+      <div><strong>grande soupe à l'oignon</strong><small>3 oignons</small></div></div>
+    <div class="item"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_1_onion_0.png" data-size="40"></span>
+      <div><strong>petite soupe à la tomate</strong><small>1 tomate</small></div></div>
+    <div class="item"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_2_onion_0.png" data-size="40"></span>
+      <div><strong>soupe aux tomates</strong><small>2 tomates</small></div></div>
+    <div class="item"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_3_onion_0.png" data-size="40"></span>
+      <div><strong>grande soupe à la tomate</strong><small>3 tomates</small></div></div>
+    <div class="item"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_1_onion_1.png" data-size="40"></span>
+      <div><strong>soupe mixte</strong><small>1 oignon + 1 tomate</small></div></div>
+    <div class="item"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_1_onion_2.png" data-size="40"></span>
+      <div><strong>mixte aux oignons</strong><small>2 oignons + 1 tomate</small></div></div>
+    <div class="item"><span class="sprite" data-atlas="soups" data-frame="soup_done_tomato_2_onion_1.png" data-size="40"></span>
+      <div><strong>mixte aux tomates</strong><small>1 oignon + 2 tomates</small></div></div>
+  </div>
+  <p class="muted">Tu peux aussi donner les ingrédients : « la soupe avec deux oignons et une tomate ».
+    Seules les soupes commandées peuvent être demandées.</p>
+
+  <p>Exemples de consignes comprises :</p>
+  <ul class="examples">
+    <li><q>Fais la soupe mixte</q><span class="effect">l'agent prépare la soupe mixte</span></li>
+    <li><q>Prépare la grande soupe à l'oignon</q><span class="effect">l'agent prépare la soupe à 3 oignons</span></li>
+    <li><q>Je fais la soupe mixte</q><span class="effect">tu la prends : l'agent en prépare une autre</span></li>
+    <li><q>Change de recette</q><span class="effect">l'agent passe à une autre soupe, de son choix</span></li>
+    <li><q>Laisse tomber cette recette</q> · <q>Fais comme tu veux</q><span class="effect">annule la consigne : l'agent choisit de nouveau lui-même</span></li>
+  </ul>
+  <div class="highlight-box">
+    Sous la cuisine, un bandeau indique la réponse : <strong>Compris</strong> suivi de la consigne en vigueur,
+    ou <strong>Impossible</strong> / <strong>À préciser</strong> si l'agent ne l'a pas prise (par exemple une consigne d'étape).
+    Parle simplement, une consigne à la fois. Si la voix ne marche pas, les boutons restent utilisables.
+  </div>
+  <p class="muted">Sur la page suivante, clique sur « Tester le micro » et autorise l'accès : la barre doit bouger quand tu parles.</p>
+</section>
+{% endif %}
+{% endblock %}

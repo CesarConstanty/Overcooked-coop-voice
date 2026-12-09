@@ -39,6 +39,8 @@ from page_tracker import PageTracker
 from voice_bridge import MAX_AUDIO_BYTES, REQUEST_ID, VoiceBridge
 from voice_archive import CLIENT_OUTCOMES, SUBMITTED, VoiceTrialArchive, save_orphan
 from player_directives import command_scope_name
+from conditions import (bloc_config, bloc_config_for_step, condition_label as bloc_condition_label,
+                        expand_conditions, validate_config as validate_conditions)
 
 # Thoughts -- where I'll log potential issues/ideas as they come up
 # Should make game driver code more error robust -- if overcooked randomlly errors we should catch it and report it to user
@@ -55,10 +57,13 @@ TRIALS_PATH = os.getenv('CONF_PATH', 'trials.json')
 with open(CONF_PATH, 'r') as f:
     CONFIG = json.load(f)
 
-# Une valeur de « player_commands » mal écrite bloque le démarrage plutôt qu'une passation.
+# Une valeur de « player_commands » ou un libellé de condition mal écrit bloque le démarrage
+# plutôt qu'une passation (un bloc jouerait sans sa manipulation, sans message).
 for _cfg in CONFIG.values():
     if isinstance(_cfg, dict) and "player_commands" in _cfg:
         command_scope_name(_cfg)
+    if isinstance(_cfg, dict) and "conditions" in _cfg:
+        validate_conditions(_cfg)
 
 # Available layout names
 LAYOUTS = CONFIG['layouts']
@@ -1105,163 +1110,9 @@ def index():
         config = deepcopy(CONFIG[config_id])
         config["config_id"] = config_id
         
-        # NOUVEAU: Préserver les labels de condition originaux pour les tutoriels
-        config["condition_labels"] = dict(config["conditions"])  # Copie des labels originaux
-        
-        for bloc, value in config["conditions"].items():
-            if value == "U":
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : False,
-            "asset_hud" : False,
-            "motion_goal" : False,
-            "asset_sound" : False,
-            "recipe_sound" : False
-            }
-            elif value =="EV":
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : True,
-            "asset_hud" : True,
-            "motion_goal" : False,
-            "asset_sound" : False,
-            "recipe_sound" : False
-            }
-            elif value =="EVa":
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : False,
-            "asset_hud" : True,
-            "motion_goal" : False,
-            "asset_sound" : False,
-            "recipe_sound" : False
-            }
-            elif value =="EVr":
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : True,
-            "asset_hud" : False,
-            "motion_goal" : False,
-            "asset_sound" : False,
-            "recipe_sound" : False
-            }
-            elif value =="EA" :
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : False,
-            "asset_hud" : False,
-            "motion_goal" : False,
-            "asset_sound" : True,
-            "recipe_sound" : True
-            }
-            elif value =="EAa" :
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : False,
-            "asset_hud" : False,
-            "motion_goal" : False,
-            "asset_sound" : True,
-            "recipe_sound" : False
-            }
-            elif value =="EAr" :
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : False,
-            "asset_hud" : False,
-            "motion_goal" : False,
-            "asset_sound" : False,
-            "recipe_sound" : True
-            }
-            elif value =="E" :
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : False,
-            "asset_hud" : False,
-            "motion_goal" : False,
-            "asset_sound" : True,
-            "recipe_sound" : True,
-            "visual_bubbles" : True,
-            "visual_intention_recipe_duration": config.get("visual_intention_recipe_duration", 2000),
-            "visual_intention_asset_duration": config.get("visual_intention_asset_duration", 1500),
-            "visual_intention_next_duration": config.get("visual_intention_next_duration", 1000),
-            "visual_intention_show_recipe": config.get("visual_intention_show_recipe", True),
-            "visual_intention_show_asset": config.get("visual_intention_show_asset", True)
-            }
-            elif value =="Ea" :
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : False,
-            "asset_hud" : False,
-            "motion_goal" : False,
-            "asset_sound" : True,
-            "recipe_sound" : False,
-            "visual_bubbles" : True,
-            "visual_intention_recipe_duration": config.get("visual_intention_recipe_duration", 2000),
-            "visual_intention_asset_duration": config.get("visual_intention_asset_duration", 1500),
-            "visual_intention_next_duration": config.get("visual_intention_next_duration", 1000),
-            "visual_intention_show_recipe": config.get("visual_intention_show_recipe", True),
-            "visual_intention_show_asset": config.get("visual_intention_show_asset", False)
-            }
-            elif value =="Er" :
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : False,
-            "asset_hud" : False,
-            "motion_goal" : False,
-            "asset_sound" : False,
-            "recipe_sound" : True,
-            "visual_bubbles" : True,
-            "visual_intention_recipe_duration": config.get("visual_intention_recipe_duration", 2000),
-            "visual_intention_asset_duration": config.get("visual_intention_asset_duration", 1500),
-            "visual_intention_next_duration": config.get("visual_intention_next_duration", 1000),
-            "visual_intention_show_recipe": config.get("visual_intention_show_recipe", True),
-            "visual_intention_show_asset": config.get("visual_intention_show_asset", False)
-            }
-            elif value =="EVH" :
-                config["conditions"][bloc]={
-            "recipe_head": True,
-            "recipe_hud" : False,
-            "asset_hud" : False,
-            "motion_goal" : False,
-            "asset_sound" : False,
-            "recipe_sound" : False,
-            "visual_bubbles" : True,
-            "visual_intention_recipe_duration": config.get("visual_intention_recipe_duration", 2000),
-            "visual_intention_asset_duration": config.get("visual_intention_asset_duration", 1500),
-            "visual_intention_next_duration": config.get("visual_intention_next_duration", 1000),
-            "visual_intention_show_recipe": config.get("visual_intention_show_recipe", True),
-            "visual_intention_show_asset": config.get("visual_intention_show_asset", True)
-            }
-            elif value =="VHa" :
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : False,
-            "asset_hud" : False,
-            "motion_goal" : False,
-            "asset_sound" : False,
-            "recipe_sound" : False,
-            "visual_bubbles" : True,
-            "visual_intention_recipe_duration": config.get("visual_intention_recipe_duration", 2000),
-            "visual_intention_asset_duration": config.get("visual_intention_asset_duration", 1500),
-            "visual_intention_next_duration": config.get("visual_intention_next_duration", 1000),
-            "visual_intention_show_recipe": False,
-            "visual_intention_show_asset": True
-            }
-            elif value =="VHr" :
-                config["conditions"][bloc]={
-            "recipe_head": False,
-            "recipe_hud" : False,
-            "asset_hud" : False,
-            "motion_goal" : False,
-            "asset_sound" : False,
-            "recipe_sound" : False,
-            "visual_bubbles" : True,
-            "visual_intention_recipe_duration": config.get("visual_intention_recipe_duration", 2000),
-            "visual_intention_asset_duration": config.get("visual_intention_asset_duration", 1500),
-            "visual_intention_next_duration": config.get("visual_intention_next_duration", 1000),
-            "visual_intention_show_recipe": True,
-            "visual_intention_show_asset": False
-            }    
+        # Libellés de condition -> paramètres de jeu (conditions.py) ; libellés d'origine
+        # gardés dans config["condition_labels"] (tutoriels de bloc, données).
+        expand_conditions(config)
     except KeyError:
         return render_template('UID_error.html')
 
@@ -1541,36 +1392,8 @@ def planning():
         try:
             bloc_key = current_user.config["bloc_order"][current_user.step]
             
-            # Récupérer le label de condition depuis condition_labels (préservé depuis /index)
-            condition_label = current_user.config.get("condition_labels", {}).get(bloc_key)
-            
-            # Si condition_labels n'existe pas, est vide, ou contient un dict, déduire depuis la configuration
-            if not condition_label or isinstance(condition_label, dict):
-                condition_config = current_user.config["conditions"][bloc_key]
-                if isinstance(condition_config, dict):
-                    # Logique inverse : déterminer le label depuis la configuration
-                    # Vérifier d'abord EVH (nouvelle condition avec visual_bubbles)
-                    if (condition_config.get("visual_bubbles") == True and 
-                        condition_config.get("recipe_head") == True):
-                        condition_label = "EVH"
-                    elif (condition_config.get("recipe_hud") == False and 
-                        condition_config.get("asset_hud") == False and
-                        condition_config.get("asset_sound") == False and
-                        condition_config.get("recipe_sound") == False and
-                        condition_config.get("visual_bubbles") != True):
-                        condition_label = "U"
-                    elif (condition_config.get("recipe_hud") == True and 
-                          condition_config.get("asset_hud") == True and
-                          condition_config.get("asset_sound") == False):
-                        condition_label = "EV"
-                    elif (condition_config.get("asset_sound") == True and 
-                          condition_config.get("recipe_sound") == True):
-                        condition_label = "EA"
-                    else:
-                        condition_label = None
-                        print(f"ERREUR: Configuration inconnue pour bloc {bloc_key}: {condition_config}")
-                else:
-                    condition_label = condition_config
+            # Libellé gardé à l'inscription, sinon déduit des paramètres (conditions.py).
+            condition_label = bloc_condition_label(current_user.config, bloc_key)
             
             print(f"DEBUG TUTORIEL - bloc_key={bloc_key}, condition_label={condition_label} (type: {type(condition_label)})")
             
@@ -1618,13 +1441,15 @@ def planning():
     # Suivi temporel : enregistrer la visite de la page planning
     track_page_view('planning.html', current_user.uid, current_user.config.get("config_id"))
 
+    # Config de la page = celle du bloc : voice.js y lit « bidirectionnelle » (Bidirectionnelle_* :
+    # fixée par la condition du bloc, pas par la config globale).
     return render_template(
         "planning.html",
         uid=current_user.uid,
         step=current_user.step,
         condition=current_condition,
         bloc=bloc_key,
-        config=json.dumps(current_user.config),
+        config=json.dumps(bloc_config(current_user.config, current_condition)),
         trials=json.dumps(current_trials),
         total_blocs=total_blocs,
         dev_mode=current_user.config.get("dev", False)
@@ -2282,6 +2107,16 @@ def tutorial():
 
 
 
+def _voice_max_record_s(voice_options):
+    """Durée maximale d'un enregistrement, bornée comme dans static/js/voice.js (1 à 12 s, défaut 8)."""
+    try:
+        seconds = float(voice_options.get("max_record_s") or 8)
+    except (TypeError, ValueError):
+        seconds = 8
+    seconds = min(max(seconds, 1), 12)
+    return int(seconds) if seconds == int(seconds) else seconds
+
+
 @app.route('/condition_tutorial')
 def condition_tutorial():
     """
@@ -2309,36 +2144,8 @@ def condition_tutorial():
     # TO DO : Modifier pour ajouter les autres conditions si nécessaire
     try:
         bloc_key = current_user.config["bloc_order"][current_user.step]
-        # Récupérer le label de condition depuis condition_labels (préservé depuis /index)
-        condition_label = current_user.config.get("condition_labels", {}).get(bloc_key)
-        
-        # Si condition_labels n'existe pas, est vide, ou contient un dict, déduire depuis la configuration
-        if not condition_label or isinstance(condition_label, dict):
-            condition_config = current_user.config["conditions"][bloc_key]
-            if isinstance(condition_config, dict):
-                # Logique inverse : déterminer le label depuis la configuration
-                # Vérifier d'abord EVH (nouvelle condition avec visual_bubbles)
-                if (condition_config.get("visual_bubbles") == True and 
-                    condition_config.get("recipe_head") == True):
-                    condition_label = "EVH"
-                elif (condition_config.get("recipe_hud") == False and 
-                    condition_config.get("asset_hud") == False and
-                    condition_config.get("asset_sound") == False and
-                    condition_config.get("recipe_sound") == False and
-                    condition_config.get("visual_bubbles") != True):
-                    condition_label = "U"
-                elif (condition_config.get("recipe_hud") == True and 
-                      condition_config.get("asset_hud") == True and
-                      condition_config.get("asset_sound") == False):
-                    condition_label = "EV"
-                elif (condition_config.get("asset_sound") == True and 
-                      condition_config.get("recipe_sound") == True):
-                    condition_label = "EA"
-                else:
-                    condition_label = None
-                    print(f"ERREUR: Configuration inconnue pour bloc {bloc_key}: {condition_config}")
-            else:
-                condition_label = condition_config
+        # Libellé gardé à l'inscription, sinon déduit des paramètres (conditions.py).
+        condition_label = bloc_condition_label(current_user.config, bloc_key)
         
         print(f"DEBUG CONDITION_TUTORIAL - bloc_key={bloc_key}, condition_label={condition_label} (type: {type(condition_label)})")
         
@@ -2371,15 +2178,24 @@ def condition_tutorial():
     # Suivi temporel : enregistrer la visite du tutoriel de condition
     track_page_view(tutorial_template, uid, current_user.config.get("config_id"))
     
-    # Retourner le template correspondant avec les variables nécessaires
+    # Retourner le template correspondant avec les variables nécessaires.
+    # Communication joueur→IA en vigueur dans CE bloc (Bidirectionnelle_* : fixée par la condition).
+    comm = bloc_config_for_step(current_user.config, current_user.step)
+    voice_options = comm.get("voice") or {}
     return render_template(
         tutorial_template, 
         uid=uid, 
         condition=condition_label,
         bloc_id=bloc_key,
         step=current_user.step,
+        total_blocs=len(bloc_order),
         timer_max=current_user.config.get('explications_block_max', 600),
-        timer_min=current_user.config.get('explications_block_min', 60)
+        timer_min=current_user.config.get('explications_block_min', 60),
+        bidirectionnelle=comm.get("bidirectionnelle") is True,
+        voice_enabled=comm.get("bidirectionnelle") is True and voice_options.get("enabled") is True,
+        voice_hotkey=str(voice_options.get("hotkey") or "v").upper(),
+        voice_max_s=_voice_max_record_s(voice_options),
+        cutting_enabled=comm.get("cutting_enabled") is True,
     )
 
 
@@ -2729,7 +2545,8 @@ def _voice_game():
 @app.route('/voice/health')
 def voice_health():
     user = get_current_user()
-    config = (user.config or {}) if user is not None else {}
+    # Réglages du bloc en cours (un bloc Bidirectionnelle_Controle coupe la voix).
+    config = bloc_config_for_step(user.config, user.step) if user is not None else {}
     if not (config.get('bidirectionnelle') and (config.get('voice') or {}).get('enabled')):
         return jsonify(enabled=False)
     return jsonify(enabled=True, **VOICE.health())

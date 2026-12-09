@@ -19,6 +19,7 @@ from time import gmtime, asctime
 from utils import ThreadSafeDict
 from player_directives import (PlayerDirectives, available_subtasks, check_command, command_scope,
                                command_scope_name)
+from conditions import bloc_config, resolve_bloc_key
 
 # Logger enfant : hérite des handlers du logger 'overcooked' configuré dans app.py.
 logger = logging.getLogger("overcooked.game")
@@ -879,15 +880,7 @@ class PlanningGame(OvercookedGame):
         non, fixé à l'inscription). Repli sur str(step) quand bloc_order est absent ou ne
         désigne pas un bloc de la config (outil planning_design, qui remplace blocs par
         {"0": ...} sans toucher à bloc_order)."""
-        blocs = config.get("blocs") or {}
-        bloc_order = config.get("bloc_order") or []
-        if isinstance(step, int) and 0 <= step < len(bloc_order):
-            key = str(bloc_order[step])
-            if key in blocs:
-                return key
-            logger.warning("[BLOC] bloc_order[%s]=%r absent de blocs %s : repli sur str(step)",
-                           step, key, list(blocs))
-        return str(step)
+        return resolve_bloc_key(config, step)
 
     def __init__(self, mdp_params={}, *args,  **kwargs):
         self.step = kwargs.get("step", -1)
@@ -903,9 +896,14 @@ class PlanningGame(OvercookedGame):
         self.bloc_key = self._resolve_bloc_key(self.config, self.step)
         self.layouts = self.config.get("blocs")[self.bloc_key]
         self.curr_condition = self.config.get("conditions")[self.bloc_key]
-        logger.info("[BLOC] uid=%s step=%s -> bloc %s (%d essai(s), condition %s)",
-                    kwargs.get('player_uid', '-1'), self.step, self.bloc_key,
-                    len(self.layouts), self.curr_condition)
+        # Communication joueur→IA du bloc : une condition Bidirectionnelle_* fixe
+        # « bidirectionnelle » et « player_commands » pour ses essais (copie superficielle, la
+        # config du participant n'est pas modifiée) ; les autres blocs gardent la config telle quelle.
+        self.config = bloc_config(self.config, self.curr_condition)
+        logger.info("[BLOC] uid=%s step=%s -> bloc %s (%d essai(s), condition %s, bidirectionnelle=%s, "
+                    "player_commands=%s)", kwargs.get('player_uid', '-1'), self.step, self.bloc_key,
+                    len(self.layouts), self.curr_condition, self.config.get("bidirectionnelle"),
+                    self.config.get("player_commands", "all"))
         # Mode "un essai par session" : la session ne joue que l'essai courant
         # puis passe en DONE (les questionnaires post-essai/post-bloc sont des
         # pages HTML autonomes servies hors-jeu). On conserve la liste complète
@@ -1778,9 +1776,13 @@ class PlanningGame(OvercookedGame):
                 "hl_switch": self.trajectory[-1]["hl_switch"],
                 "achieved_orders_len": self.trajectory[-1]["achieved_orders_len"],
                 "bloc": self.step,
-                # [COMM JOUEUR→IA] Consignes données (boutons et voix) et demandes vocales.
+                # [COMM JOUEUR→IA] Canal en vigueur pendant l'essai (celui du bloc), consignes
+                # données (boutons et voix) et demandes vocales. Sans communication
+                # bidirectionnelle, aucun périmètre : player_commands vaut None.
                 # Valeur brute (validée au démarrage) : la sauvegarde ne doit jamais lever.
-                "player_commands": (self.config or {}).get("player_commands", "all"),
+                "bidirectionnelle": bool((self.config or {}).get("bidirectionnelle")),
+                "player_commands": ((self.config or {}).get("player_commands", "all")
+                                    if (self.config or {}).get("bidirectionnelle") else None),
                 "player_intentions": deepcopy(self.player_intentions_log),
                 "voice_events": deepcopy(self.voice_events),
                 "trajectory": self.trajectory,

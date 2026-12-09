@@ -71,6 +71,12 @@ Si le service vocal ou Ollama ne tourne pas, la partie se joue normalement aux b
 | `hotkey` | touche d'enregistrement |
 | `player_commands` | consignes que le joueur peut donner, aux boutons comme à la voix : `all` (défaut), `proximal` (étapes seulement), `distal` (recettes seulement). Voir § 3 |
 
+**Par bloc** : un bloc de condition `Bidirectionnelle_Controle`, `Bidirectionnelle_Proximale` ou
+`Bidirectionnelle_Distale` fixe lui-même `bidirectionnelle` (false / true / true) et `player_commands`
+(— / `proximal` / `distal`) pour ses essais ([conditions.py](../conditions.py)) ; les valeurs ci-dessus ne valent
+alors que pour les autres blocs. La voix suit toujours `voice.enabled`. Comme les prompts ne dépendent pas du
+mode (§ 3), passer d'un bloc à l'autre ne coûte aucune relecture du LLM.
+
 La découpe suit `cutting_enabled` : si elle est désactivée, l'étape « couper » est refusée à la voix et son
 bouton est masqué. `GreedyCoop` n'applique ni la voix ni les boutons quand sa couche coopérative est active.
 
@@ -238,9 +244,11 @@ la variable est définie ; un Ollama lancé à la main doit l'être avec cette v
 
 ## 5. Données enregistrées
 
-Trois clés ajoutées au JSON de chaque essai (rien n'est retiré ni renommé) :
+Quatre clés ajoutées au JSON de chaque essai (rien n'est retiré ni renommé) :
 
-- `player_commands` : le mode de consignes de l'essai (`all` si la clé est absente de la config) ;
+- `bidirectionnelle` : la communication joueur→IA était-elle ouverte pendant l'essai (celle de son bloc) ;
+- `player_commands` : le mode de consignes de l'essai, celui de son bloc (`all` si la clé est absente de la
+  config) ; `null` quand la communication est fermée (bloc `Bidirectionnelle_Controle` par exemple) ;
 - `player_intentions` : chaque consigne appliquée, **boutons et voix** (`source`), avec son instant ;
 - `voice_events` : chaque demande vocale, acceptée ou non : transcription, codes du LLM, motif, durées,
   modèles employés (`asr_model` ; `llm_model`, vide si les règles ont suffi ; `confirm_model` et sa réponse
@@ -327,7 +335,7 @@ Une estimation honnête demande des phrases nouvelles, jamais utilisées pour r�
 
 | Symptôme | Cause probable |
 |---|---|
-| Aucun panneau vocal | `voice.enabled` ou `bidirectionnelle` absents, ou identifiant créé avant le changement de config |
+| Aucun panneau vocal | `voice.enabled` ou `bidirectionnelle` absents, bloc `Bidirectionnelle_Controle`, ou identifiant créé avant le changement de config |
 | « Service vocal : non démarré » | terminal 2 arrêté, ou Whisper encore en chargement |
 | « phrases simples seulement » | Ollama arrêté, modèle absent ou en cours de chargement : `curl 127.0.0.1:5055/health`. Le service réessaie seul toutes les 5 s |
 | « Le micro exige une adresse https:// ou localhost » | page ouverte par adresse IP en HTTP |

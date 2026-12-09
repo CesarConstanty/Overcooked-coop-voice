@@ -1,0 +1,98 @@
+{% extends "tutorial_bidirectionnelle_base.html" %}
+{#- Bloc Bidirectionnelle_Proximale : consignes d'ÉTAPE seulement (player_commands = proximal). -#}
+
+{% block page_title %}Tutoriel : consignes d'étape{% endblock %}
+
+{% block heading %}Tutoriel : dis à l'agent <span>quelle étape</span> faire{% endblock %}
+
+{% block content %}
+<section class="card">
+  <h2>Ce qui change dans ce bloc</h2>
+  <p>Dans ce bloc, tu peux donner des consignes à l'agent sur les <strong>étapes de préparation</strong> :
+    ce qu'il doit faire <em>maintenant</em>{% if voice_enabled %}, avec les boutons ou à la voix{% endif %}.</p>
+  <div class="warning-box">L'agent choisit toujours lui-même <strong>quelle soupe</strong> préparer :
+    dans ce bloc, il ne prend pas de consigne sur la recette.</div>
+</section>
+
+<section class="card">
+  <h2>Les étapes que tu peux demander</h2>
+  <div class="items">
+    <div class="item">
+      <div class="icons">
+        <span class="sprite" data-atlas="objects" data-frame="onion.png" data-size="24"></span>
+        <span class="sprite" data-atlas="objects" data-frame="tomato.png" data-size="24"></span>
+      </div>
+      <div><strong>Apporter</strong>
+        <small>prendre des ingrédients et les amener {% if cutting_enabled %}à la planche à découper{% else %}à la marmite{% endif %}</small></div>
+    </div>
+    {% if cutting_enabled %}
+    <div class="item">
+      <div class="icons"><span class="sprite" data-atlas="terrain_cut" data-frame="cutting_board.png"></span></div>
+      <div><strong>Découper</strong><small>découper les ingrédients posés sur la planche</small></div>
+    </div>
+    {% endif %}
+    <div class="item">
+      <div class="icons"><span class="sprite" data-atlas="terrain_cut" data-frame="pot.png"></span></div>
+      <div><strong>Marmite</strong><small>mettre les ingrédients{% if cutting_enabled %} découpés{% endif %} dans la marmite</small></div>
+    </div>
+    <div class="item">
+      <div class="icons"><span class="sprite" data-atlas="objects" data-frame="dish.png"></span></div>
+      <div><strong>Servir</strong><small>prendre une assiette, la remplir à la marmite et servir la soupe</small></div>
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Avec les boutons</h2>
+  <p>À droite de la cuisine, la zone <strong>Proximale</strong> affiche un bouton par étape :</p>
+  <div class="panel" aria-hidden="true">
+    <div class="label">Proximale</div>
+    <div class="slots">
+      <div class="slot">
+        <span class="sprite" data-atlas="objects" data-frame="onion.png" data-size="26"></span>
+        <span class="sprite" data-atlas="objects" data-frame="tomato.png" data-size="26"></span>
+      </div>
+      {% if cutting_enabled %}
+      <div class="slot selected"><span class="sprite" data-atlas="terrain_cut" data-frame="cutting_board.png"></span></div>
+      {% endif %}
+      <div class="slot{% if not cutting_enabled %} selected{% endif %}"><span class="sprite" data-atlas="terrain_cut" data-frame="pot.png"></span></div>
+      <div class="slot"><span class="sprite" data-atlas="objects" data-frame="dish.png"></span></div>
+    </div>
+  </div>
+  <ul>
+    <li><strong>Clique sur une étape</strong> : l'agent ne fait plus que cette étape, jusqu'à ce que tu changes de consigne.
+      Le bouton choisi est <strong>encadré en bleu</strong> (ici : {% if cutting_enabled %}« Découper »{% else %}« Marmite »{% endif %}).</li>
+    <li><strong>Clique à nouveau sur le même bouton</strong> pour annuler : l'agent reprend toutes les étapes.</li>
+    <li>Avec les boutons, une seule étape à la fois : un clic sur une autre étape remplace la précédente.</li>
+  </ul>
+</section>
+
+{% if voice_enabled %}
+<section class="card">
+  <h2>Avec la voix</h2>
+  <p>Appuie sur <kbd>{{ voice_hotkey }}</kbd> (ou sur le bouton <strong>🎤 Parler</strong> sous la cuisine), dis ta consigne,
+    puis appuie de nouveau sur <kbd>{{ voice_hotkey }}</kbd> pour terminer ({{ voice_max_s }} secondes au maximum).
+    <kbd>Échap</kbd> annule l'enregistrement.</p>
+  <p>Exemples de consignes comprises :</p>
+  <ul class="examples">
+    <li><q>Tu es en charge d'apporter les ingrédients</q><span class="effect">l'agent ne fait plus qu'apporter des ingrédients</span></li>
+    <li><q>Va chercher un oignon</q><span class="effect">la même étape, pour un seul ingrédient</span></li>
+    {% if cutting_enabled %}
+    <li><q>Découpe les tomates</q><span class="effect">l'agent ne fait plus que découper</span></li>
+    {% endif %}
+    <li><q>Prends une assiette et sers la soupe</q><span class="effect">l'agent ne fait plus que servir</span></li>
+    {% if cutting_enabled %}
+    <li><q>Occupe-toi de ramener les ingrédients et de les découper</q><span class="effect">à la voix, tu peux confier plusieurs étapes</span></li>
+    {% endif %}
+    <li><q>Je m'occupe des tomates</q><span class="effect">tu gardes cette tâche pour toi : l'agent fait le reste</span></li>
+    <li><q>Arrête de servir</q> · <q>Fais comme tu veux</q><span class="effect">annule la consigne : l'agent reprend toutes les étapes</span></li>
+  </ul>
+  <div class="highlight-box">
+    Sous la cuisine, un bandeau indique la réponse : <strong>Compris</strong> suivi de la consigne en vigueur,
+    ou <strong>Impossible</strong> / <strong>À préciser</strong> si l'agent ne l'a pas prise (par exemple une consigne de recette).
+    Parle simplement, une consigne à la fois. Si la voix ne marche pas, les boutons restent utilisables.
+  </div>
+  <p class="muted">Sur la page suivante, clique sur « Tester le micro » et autorise l'accès : la barre doit bouger quand tu parles.</p>
+</section>
+{% endif %}
+{% endblock %}

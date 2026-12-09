@@ -1,0 +1,121 @@
+<!doctype html>
+{#- Gabarit commun des tutoriels de bloc Bidirectionnelle_* (Controle / Proximale / Distale).
+    Rendu par /condition_tutorial (app.py) avec : uid, condition, bloc_id, step, total_blocs,
+    timer_min, bidirectionnelle, voice_enabled, voice_hotkey, voice_max_s, cutting_enabled.
+    Les pages filles remplissent les blocs page_title, heading et content. -#}
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{% block page_title %}Tutoriel{% endblock %}</title>
+  <link rel="Favicon" href="static/favicon.ico" />
+  <style>
+    :root{--bg:#0f172a;--muted:#94a3b8;--text:#e2e8f0;--ring:#334155;--accent:#38bdf8;--select:#1e90ff}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial,sans-serif}
+    .wrap{max-width:980px;margin:auto;padding:32px}
+    .crumbs{font-size:14px;color:var(--muted)}
+    .title{font-size:clamp(24px,4vw,36px);font-weight:800;margin-bottom:20px}
+    .title span{color:var(--accent)}
+    .card{background:rgba(255,255,255,.03);border:1px solid var(--ring);border-radius:16px;padding:20px;margin:14px 0}
+    .card h2{margin:0 0 8px;font-size:20px}
+    .muted{color:var(--muted)}
+    .highlight-box{background:rgba(56,189,248,.08);border-left:4px solid var(--accent);padding:.8rem 1rem;margin:1rem 0;border-radius:4px}
+    .warning-box{background:rgba(251,191,36,.08);border-left:4px solid #fbbf24;padding:.8rem 1rem;margin:1rem 0;border-radius:4px}
+    kbd{background:#1e293b;border:1px solid var(--ring);border-bottom-width:3px;border-radius:6px;padding:1px 8px;font:600 14px/1.4 ui-monospace,monospace;color:var(--text)}
+    .sprite{display:inline-block;vertical-align:middle;image-rendering:pixelated}
+    .sprite canvas{width:100%;height:100%;image-rendering:pixelated;display:block}
+    /* Rangées d'éléments illustrés (étapes, soupes) */
+    .items{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;margin-top:10px}
+    .item{display:flex;align-items:center;gap:12px;background:#0b1325;border:1px solid var(--ring);border-radius:10px;padding:8px 12px}
+    .item .icons{display:flex;gap:2px;min-width:48px;justify-content:center}
+    .item small{display:block;color:var(--muted);line-height:1.3}
+    /* Maquette de la zone de consignes affichée à droite de la cuisine */
+    .panel{display:inline-block;background:#000;border-radius:8px;padding:12px 14px;margin:8px 0}
+    .panel .label{font:18px Arial,sans-serif;color:#fff;margin-bottom:6px}
+    .panel .slots{display:flex;gap:10px}
+    .panel .slot{width:56px;height:44px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.35);display:flex;align-items:center;justify-content:center;gap:2px}
+    .panel .slot.soup{width:48px;height:48px;background:none;border:none}
+    .panel .slot.selected{outline:4px solid var(--select);outline-offset:3px}
+    /* Exemples de phrases */
+    .examples{list-style:none;padding:0;margin:8px 0 0}
+    .examples li{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;padding:6px 0;border-bottom:1px dashed var(--ring)}
+    .examples li:last-child{border-bottom:none}
+    .examples q{font-style:italic;color:#fff;quotes:"« " " »"}
+    .examples .effect{color:var(--muted);font-size:14px}
+    .start-button{background:var(--accent);border:none;color:#0f172a;font-weight:800;padding:16px 32px;border-radius:12px;cursor:pointer;font-size:18px;margin:32px auto;display:block}
+    .start-button:hover{filter:brightness(1.05)}
+  </style>
+</head>
+<body>
+  <!-- Variables cachées pour les scripts -->
+  <div id="uid" style="display:none;">{{ uid }}</div>
+  <div id="condition" style="display:none;">{{ condition }}</div>
+  <div id="bloc_id" style="display:none;">{{ bloc_id }}</div>
+
+  <div class="wrap">
+    <div class="crumbs">Tutoriel · Bloc {{ step + 1 }}{% if total_blocs %} / {{ total_blocs }}{% endif %}</div>
+    <div class="title">{% block heading %}{% endblock %}</div>
+
+    {% block content %}{% endblock %}
+
+    <button id="start-bloc" class="start-button">Commencer le bloc !</button>
+  </div>
+
+  <script src="static/lib/jquery-min.js"></script>
+  <script src="static/js/page-timer.js"></script>
+  <script>
+    // Icônes du jeu : <span class="sprite" data-atlas="objects" data-frame="onion.png" data-size="36">
+    // dessinées depuis les atlas de static/assets (mêmes images que dans la partie).
+    (function () {
+      var atlases = {};
+      function loadAtlas(name) {
+        if (!atlases[name]) {
+          atlases[name] = Promise.all([
+            fetch('static/assets/' + name + '.json').then(function (r) { return r.json(); }),
+            new Promise(function (resolve, reject) {
+              var img = new Image();
+              img.onload = function () { resolve(img); };
+              img.onerror = reject;
+              img.src = 'static/assets/' + name + '.png';
+            })
+          ]).then(function (res) {
+            // Deux formats d'atlas : {frames: {nom: {frame}}} ou {textures: [{frames: [{filename, frame}]}]}.
+            var json = res[0], frames = {};
+            if (json.frames && !Array.isArray(json.frames)) { frames = json.frames; }
+            else {
+              var list = json.frames || (json.textures && json.textures[0] && json.textures[0].frames) || [];
+              list.forEach(function (f) { frames[f.filename] = f; });
+            }
+            return { frames: frames, image: res[1] };
+          });
+        }
+        return atlases[name];
+      }
+      function draw(el) {
+        loadAtlas(el.dataset.atlas).then(function (atlas) {
+          var entry = atlas.frames[el.dataset.frame];
+          if (!entry) { return; }
+          var f = entry.frame, canvas = document.createElement('canvas');
+          canvas.width = f.w; canvas.height = f.h;
+          canvas.getContext('2d').drawImage(atlas.image, f.x, f.y, f.w, f.h, 0, 0, f.w, f.h);
+          el.appendChild(canvas);
+        }).catch(function (e) { console.error('Icône indisponible', el.dataset.atlas, el.dataset.frame, e); });
+      }
+      document.querySelectorAll('.sprite').forEach(function (el) {
+        var size = (el.dataset.size || 36) + 'px';
+        el.style.width = size; el.style.height = size;
+        draw(el);
+      });
+    })();
+
+    $(document).ready(function () {
+      // Même minuteur que les autres tutoriels de bloc : minimum seulement, pas de maximum.
+      initPageTimer({{ timer_min|default(60) }}, 0, '#start-bloc');
+      $('#start-bloc').click(function () {
+        window.location.href = '/planning?from_condition_tutorial=true';
+      });
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+{% extends "tutorial_bidirectionnelle_base.html" %}
+{#- Bloc Bidirectionnelle_Controle : aucune consigne joueur→IA (ni boutons ni voix). -#}
+
+{% block page_title %}Tutoriel : sans consigne{% endblock %}
+
+{% block heading %}Tutoriel : l'agent <span>décide seul</span>{% endblock %}
+
+{% block content %}
+<section class="card">
+  <h2>Ce qui change dans ce bloc</h2>
+  <p>Dans ce bloc, tu ne peux <strong>pas donner de consigne</strong> à l'agent : il n'y a ni boutons de consigne
+    ni commande vocale. L'agent choisit seul la soupe à préparer et les étapes à faire.</p>
+</section>
+
+<section class="card">
+  <h2>Comment te coordonner</h2>
+  <p>Observe le comportement de l'agent pour comprendre ce qu'il cherche à faire :</p>
+  <div class="items">
+    <div class="item">
+      <div class="icons">
+        <span class="sprite" data-atlas="objects" data-frame="onion.png" data-size="24"></span>
+        <span class="sprite" data-atlas="objects" data-frame="tomato.png" data-size="24"></span>
+      </div>
+      <div><strong>Ce qu'il prend</strong><small>les ingrédients qu'il apporte indiquent la soupe qu'il prépare</small></div>
+    </div>
+    <div class="item">
+      <div class="icons"><span class="sprite" data-atlas="terrain_cut" data-frame="pot.png"></span></div>
+      <div><strong>Où il va</strong><small>la marmite, {% if cutting_enabled %}la planche, {% endif %}les distributeurs…</small></div>
+    </div>
+    <div class="item">
+      <div class="icons"><span class="sprite" data-atlas="objects" data-frame="dish.png"></span></div>
+      <div><strong>Ce qu'il sert</strong><small>une assiette en main : il va servir une soupe</small></div>
+    </div>
+  </div>
+  <div class="highlight-box">Adapte-toi à ce qu'il fait : évitez de faire tous les deux la même tâche.</div>
+</section>
+{% endblock %}

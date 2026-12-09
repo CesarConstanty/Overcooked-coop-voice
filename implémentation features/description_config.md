@@ -24,8 +24,18 @@ durée max tutoriel de jeu =
 "timer_tuto_max": 600,
 "playerZero" : "Planning",
 "agent" : "Greedy",
-conditions des blocs, voir app.py pour le détail = 
+conditions des blocs, voir conditions.py pour le détail = 
 "conditions" : {"0":"E", "1":"E", "2":"E"},
+    explication IA→joueur : U, EV, EVa, EVr, EA, EAa, EAr, E, Ea, Er, EVH, VHa, VHr
+    communication joueur→IA (boutons + voix), un bloc chacune :
+        "Bidirectionnelle_Controle"  : aucune consigne possible (ni boutons ni voix)
+        "Bidirectionnelle_Proximale" : consignes d'étape seulement (player_commands = proximal)
+        "Bidirectionnelle_Distale"   : consignes de recette seulement (player_commands = distal)
+    Un bloc Bidirectionnelle_* fixe lui-même "bidirectionnelle" et "player_commands" pour ses essais
+    (les valeurs globales ne valent que pour les autres blocs) ; la voix suit en plus "voice.enabled".
+    Un libellé inconnu (faute de frappe) bloque le démarrage du jeu.
+condition d'explication IA→joueur des blocs Bidirectionnelle_* (défaut U : aucune explication) =
+"bidirectionnelle_explication" : "U",
 durée affichage intention visuelle recette = 
 "visual_intention_recipe_duration": 2000,
 durée affichage intention visuelle asset = 
@@ -37,6 +47,11 @@ affichage infobulle intention asset =
 "visual_intention_show_asset": true,
 tutoriels de blocs affichés = 
 "condition_tutorials" : {"E": "tutorial_EA.html","EA": "tutorial_EA.html", "U": "tutorial_U.html", "EV": "tutorial_EV.html", "EVH": "tutorial_EVH.html"},
+    tutoriels des conditions bidirectionnelles (gabarit commun tutorial_bidirectionnelle_base.html ;
+    s'adaptent à voice.enabled, voice.hotkey, voice.max_record_s et cutting_enabled) :
+        "Bidirectionnelle_Controle": "tutorial_Bidirectionnelle_Controle.html",
+        "Bidirectionnelle_Proximale": "tutorial_Bidirectionnelle_Proximale.html",
+        "Bidirectionnelle_Distale": "tutorial_Bidirectionnelle_Distale.html"
 selections de maps en fonction des numéros de bloc =
 "blocs" : {
     "0": ["test01"],
@@ -47,6 +62,8 @@ ordre aléatoire des maps dans un bloc =
 "shuffle_trials" : true,
 ordre aléatoire des blocs pour un participant =
 "shuffle_blocs" : true,
+    la condition est attachée à la clé du bloc : condition, tutoriel, consignes et layouts suivent le bloc
+    tiré (bloc_order[step]), quel que soit son rang. Tirage indépendant par participant (pas de contrebalancement).
 bornes question responsabilité dans un ordre aléatoire =
 "randomize_accountability_labels" : true,
 questionnaire agency à la fin de chaque essai =
