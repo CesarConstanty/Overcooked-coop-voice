@@ -50,7 +50,8 @@
                 <div id="tutorial-instructions" class="text-left" style="display:inline-block; width: 50%"></div>
             </div>
             <div id="overcooked"></div>
-            <button id="startExperiment" class="text-center" style="display:none">Start Experiment</button>
+            <!-- Config "dev": true -> bouton visible dès l'arrivée (raccourci de test) ; sinon affiché à la fin du tutoriel par tutorial.js. -->
+            <button id="startExperiment" class="text-center" style="display:{{ 'inline-block' if dev_mode else 'none' }}">Start Experiment</button>
             <div id="error-exit" style="display:none">Tutorial ended unexpectedly (probably due to server side error)</div>
         </div>
     </div>
