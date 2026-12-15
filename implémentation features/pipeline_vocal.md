@@ -162,6 +162,8 @@ Variables d'environnement du service vocal :
 | `VOICE_ASR_MODEL` | `small` | nom faster-whisper, ou dossier d'un modèle déjà téléchargé |
 | `VOICE_ASR_DEVICE`, `VOICE_ASR_COMPUTE` | `cpu`, `int8` | `cuda` et `float16` sur GPU |
 | `VOICE_ASR_THREADS`, `VOICE_ASR_BEAM` | `3`, `1` | vitesse ou précision |
+| `VOICE_ASR_WINDOW_S` | `8` | fenêtre de l'encodeur de Whisper, en secondes ; `0` = 30 s d'origine (voir « Latence de Whisper ») |
+| `VOICE_ASR_TOKENS_PER_S` | `12` | plafond de jetons transcrits : 16 + n par seconde de parole, contre les boucles ; `0` = aucun |
 | `VOICE_HOST`, `VOICE_PORT` | `127.0.0.1`, `5055` | écoute ; garder la boucle locale (pas d'authentification) |
 
 Côté jeu : `VOICE_SERVICE_URL` (défaut `http://127.0.0.1:5055`).
@@ -308,6 +310,42 @@ consentement `index.html` n'en parle pas : **texte à compléter et à faire val
 # Latence de la transcription, puis diagnostic d'un enregistrement
 /home/cesar/environnements/overcooked-voice/bin/python -m voice_service.scripts.bench_asr "voice file/femme"
 /home/cesar/environnements/overcooked-voice/bin/python -m voice_service.scripts.diag_audio fichier.webm
+```
+
+### Latence de Whisper : fenêtre de l'encodeur (15 décembre 2026)
+
+Whisper complète toujours l'audio à 30 s avant l'encodeur. Pour une consigne de 2 à 3 s, encoder ce
+silence prenait l'essentiel du temps. Le service encode désormais une fenêtre de 8 s
+(`VOICE_ASR_WINDOW_S`). Le filtre de voix, les trames, le prompt initial et le décodage restent ceux de
+faster-whisper : le test `voice_service/tests/test_asr.py` vérifie qu'à 30 s le résultat est identique au
+chemin d'origine. Une parole plus longue que la fenêtre (après filtre de voix) repasse par les 30 s.
+Chaque transcription est tracée dans l'archive vocale : `path` (`window` ou `full`), `timings_ms` (décodage,
+filtre de voix, encodeur, décodeur) et, par segment, `tokens` et `truncated`.
+
+Mesures sur la machine de développement (Whisper small int8, CPU, 3 cœurs) : 23 enregistrements de
+`voice file/` et 3 enregistrements webm du navigateur.
+
+| Fenêtre | p50 | p90 | Phrases exactes (22 avec référence) | Identiques à 30 s (26) |
+|---|---|---|---|---|
+| 30 s (avant) | 1 883 ms | 2 062 ms | 19 | 26 |
+| 10 s | 839 ms | – | 20 | 24 |
+| **8 s (défaut)** | **651 ms** | **701 ms** | **20** | **23** |
+| 6 s | 575 ms | – | 19 | 21 |
+| 4 à 5 s | 460 à 515 ms | – | 17 à 18 | 18 à 20 |
+
+- Sous 8 s, Whisper répète la phrase en boucle (3 ou 4 fois) : ne pas descendre sous 8 s sans nouveau banc.
+  Le plafond de jetons (`VOICE_ASR_TOKENS_PER_S`) borne le coût d'une telle boucle.
+- À 8 s, il reste l'encodeur (~420 ms) et le décodeur (~200 ms). Décodage webm, filtre de voix et trames :
+  ~30 ms.
+- Compléter la fenêtre par un vrai silence plutôt que par des zéros n'améliore rien (essayé).
+- Whisper base : 295 ms, mais 11 phrases exactes sur 26 au lieu de 20 (« Occupe de d'automates ») :
+  écarté.
+- 2 à 4 cœurs donnent le même temps ici ; 6 ou plus ralentissent (cœurs logiques). Sur le Jetson
+  (12 cœurs réels), régler `VOICE_ASR_THREADS` avec `./comparer_jetson.sh`.
+
+```bash
+# Comparer des fenêtres (0 = 30 s), réglages de l'archive : texte et temps de chaque étape
+<venv-voix>/bin/python -m voice_service.scripts.bench_asr "voice file" --windows 8 0 --ref-from-name
 ```
 
 ### Mesures du 3 décembre 2026

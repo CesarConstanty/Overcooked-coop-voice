@@ -24,6 +24,12 @@ class Settings:
     asr_compute: str = field(default_factory=lambda: os.getenv("VOICE_ASR_COMPUTE", "int8"))
     asr_threads: int = field(default_factory=lambda: _int("VOICE_ASR_THREADS", 3))
     asr_beam: int = field(default_factory=lambda: _int("VOICE_ASR_BEAM", 1))
+    # Fenêtre de l'encodeur (s) : 8 s mesuré 3,4 fois plus rapide que 30 s, transcriptions identiques
+    # ou meilleures ; ne pas descendre sous 8 s sans nouveau banc. 0 = fenêtre de 30 s d'origine.
+    # La parole plus longue que la fenêtre passe automatiquement par la fenêtre de 30 s.
+    asr_window_s: float = field(default_factory=lambda: _float("VOICE_ASR_WINDOW_S", 8))
+    # Plafond de jetons générés : 16 + n par seconde de parole (garde-fou contre les boucles). 0 = aucun.
+    asr_tokens_per_s: float = field(default_factory=lambda: _float("VOICE_ASR_TOKENS_PER_S", 12))
 
     # LLM
     llm_engine: str = field(default_factory=lambda: os.getenv("VOICE_LLM_ENGINE", "ollama"))

@@ -57,13 +57,13 @@ OLLAMA_URL="http://127.0.0.1:$PORT_TEST" "$PYTHON_VOIX" -m voice_service.scripts
 arreter; pid=
 
 echo
-echo "== 2/2 Whisper : durée de transcription selon le nombre de cœurs"
+echo "== 2/2 Whisper : durée de transcription selon le nombre de cœurs (fenêtre ${VOICE_ASR_WINDOW_S:-8} s)"
 modele_asr="${VOICE_ASR_MODEL:-$ENVS/overcooked-voice/models/faster-whisper-small}"
 if [ ! -d "voice file" ]; then
     echo "Pas d'enregistrements (dossier « voice file ») : étape ignorée."
 else
     # shellcheck disable=SC2086
     VOICE_ASR_MODEL="$modele_asr" "$PYTHON_VOIX" -m voice_service.scripts.bench_asr "voice file" \
-        --threads $FILS_ASR --repeat 2 2>&1 | grep -E "^modèle="
+        --threads $FILS_ASR --repeat 2 --ref-from-name --quiet 2>&1 | grep -E "^modèle="
     echo "Retenir le plus petit nombre de cœurs proche du meilleur temps : VOICE_ASR_THREADS=<n> dans le lanceur."
 fi

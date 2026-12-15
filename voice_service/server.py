@@ -171,7 +171,7 @@ def create_app(settings=None, asr=None, llm=None, confirm=None):
             raise HTTPException(422, exc.code)
         return {"text": t.text[:settings.max_text_chars], "reason": t.reason, "audio": t.audio, "ms": t.ms,
                 "model": settings.asr_model, "segments": t.segments, "speech_s": t.speech_s,
-                "engine": _describe(state["asr"])}
+                "path": t.path, "timings_ms": t.timings_ms, "engine": _describe(state["asr"])}
 
     @app.post("/interpret")
     def interpret_route(request: Request, body: InterpretRequest):
