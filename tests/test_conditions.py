@@ -17,6 +17,8 @@ ALL_CONFIGS = json.load(open("config.json"))
 DEV = ALL_CONFIGS["dev"]
 LABELS = ("Bidirectionnelle_Controle", "Bidirectionnelle_Proximale", "Bidirectionnelle_Distale")
 U = expand_condition("U", {})
+# Blocs sans condition Bidirectionnelle_* (anciennes conditions de dev), quelle que soit la config livrée.
+PLAIN = {**deepcopy(DEV), "conditions": {"0": "EAa", "1": "VHa", "2": "U"}}
 
 
 def registered(config, bloc_order):
@@ -102,7 +104,7 @@ def test_label_is_inferred_for_accounts_without_condition_labels():
 # --- communication en vigueur dans un bloc -------------------------------------------------------
 
 def test_other_blocs_keep_the_config_itself():
-    cfg = registered(DEV, "012")
+    cfg = registered(PLAIN, "012")
     for key in "012":
         assert bloc_config(cfg, cfg["conditions"][key]) is cfg
 
@@ -162,7 +164,7 @@ def test_game_takes_the_channel_of_its_bloc(bare_game, order):
 
 
 def test_game_without_bidirectional_condition_is_unchanged(bare_game):
-    cfg = registered(DEV, "012")
+    cfg = registered(PLAIN, "012")
     g = bare_game(cfg, 0)
     assert g.config is cfg and g.voice_enabled() is True and set(g.command_scope()) == {"distal", "proximal"}
 
@@ -183,7 +185,9 @@ def test_control_bloc_ignores_buttons_and_voice(bare_game):
 @pytest.mark.parametrize("voice,cutting", [(True, True), (False, False)])
 def test_tutorials_are_mapped_and_render(label, voice, cutting):
     template = DEV["condition_tutorials"][label]
-    assert ALL_CONFIGS["bidirectionnelle"]["condition_tutorials"][label] == template
+    for cfg in ALL_CONFIGS.values():                              # même tutoriel dans toutes les configs
+        if isinstance(cfg, dict) and label in cfg.get("condition_tutorials", {}):
+            assert cfg["condition_tutorials"][label] == template
     env = Environment(loader=FileSystemLoader("static/templates"))
     html = env.get_template(template).render(
         uid="u", condition=label, bloc_id="1", step=0, total_blocs=3, timer_min=5,

@@ -4,6 +4,13 @@
 // L'audio part en HTTP (/voice/submit), jamais par le socket du jeu : un message trop gros le
 // fermerait et interromprait l'essai. La réponse revient par `voice_status` / `voice_result`.
 //
+// Capture (voice-worklet.js) : PCM 16 kHz sans compression. Pendant l'enregistrement, l'audio part
+// aussi par morceaux (/voice/chunk) : le serveur transcrit et interprète dès la fin de la parole,
+// avant l'appui de fin ; l'enregistrement complet (WAV) part toujours à la fin et seul lui fait foi.
+// Avec voice.preroll_ms, la dernière seconde avant l'appui (gardée en mémoire, jamais envoyée sans
+// appui) commence l'enregistrement : un premier mot dit en même temps que l'appui n'est plus coupé.
+// Navigateur sans AudioWorklet : ancien enregistreur (MediaRecorder, webm), sans ces deux avances.
+//
 // Archive (voice_archive.py) : chaque appui est signalé au serveur (`voice_record_start`), et tout
 // enregistrement lui est envoyé, même annulé ou trop court (X-Voice-Outcome ≠ submitted : archivé,
 // jamais interprété). Un enregistrement sans aucun son est signalé par `voice_record_end`.
@@ -16,6 +23,10 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
 
     var HOTKEY = String(options.hotkey || 'v').toLowerCase();
     var MAX_MS = Math.min(Math.max(Number(options.max_record_s) || 8, 1), 12) * 1000;
+    var PREROLL_MS = Math.min(Math.max(Number(options.preroll_ms) || 0, 0), 2000);
+    var STREAM = options.stream !== false;
+    var RATE = 16000, CHUNK = 2560;              // 160 ms par morceau
+    var MAX_CHUNK = 32768;                       // échantillons par envoi au plus (64 Ko, cf. serveur)
     var RESULT_TIMEOUT_MS = 35000;
     var DEVICE_KEY = 'voice.deviceId';
     var STEPS = { ingredient: 'apporter', chop: 'découper', pot: 'marmite', serve: 'servir' };
@@ -37,12 +48,14 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
 
     var stream = null, recorder = null, chunks = [], stopTimer = null, resultTimer = null;
     var current = null;          // identifiant de la demande en attente de réponse
+    var currentStreamed = false; // cette demande a été relayée par morceaux pendant l'enregistrement
     var discard = false;         // enregistrement annulé
     var discardReason = null;    // motif de l'annulation, archivé avec l'enregistrement
     var recording = null;        // enregistrement en cours : {id, start, stop} (performance.now())
     var KEEPALIVE_MAX = 60000;   // au-delà, `keepalive` est refusé par le navigateur (64 Ko en tout)
     var inGame = false, serviceReady = false, state = 'idle';
     var audioContext = null, meterId = null;
+    var capture = null;          // nœud AudioWorklet prêt ; null : ancien enregistreur
 
     function el(id) { return document.getElementById(id); }
 
@@ -130,10 +143,58 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
         refreshIdle();
     }
 
-    function closeMic() {
+    function closeMic(reason) {
+        // Enregistrement en cours : clos tout de suite avec l'audio déjà reçu du module (le reste,
+        // moins de 160 ms, part avec le contexte audio). Le serveur garde aussi les morceaux reçus.
+        if (recording && recording.pcm) {
+            if (recording.stop === null) { recording.stop = performance.now(); }
+            discard = true;
+            discardReason = discardReason || (typeof reason === 'string' ? reason : 'game_ended');
+            finishPcm(recording);
+        }
         if (meterId) { cancelAnimationFrame(meterId); meterId = null; }
+        capture = null;
         if (audioContext) { audioContext.close(); audioContext = null; }
         if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+    }
+
+    // Contexte audio à 16 kHz si le navigateur sait y ramener le micro, sinon à sa fréquence
+    // (le module rééchantillonne alors lui-même).
+    function audioGraph(s) {
+        var Context = window.AudioContext || window.webkitAudioContext;
+        var context, source;
+        try {
+            context = new Context({ sampleRate: RATE });
+            source = context.createMediaStreamSource(s);
+        } catch (e) {
+            if (context) { context.close(); }
+            context = new Context();
+            source = context.createMediaStreamSource(s);
+        }
+        return { context: context, source: source };
+    }
+
+    function startCapture(graph) {
+        var context = graph.context;
+        if (!context.audioWorklet || !window.AudioWorkletNode) { return Promise.resolve(null); }
+        return context.audioWorklet.addModule('static/js/voice-worklet.js').then(function () {
+            if (audioContext !== context) { return null; }               // micro changé entre-temps
+            var node = new AudioWorkletNode(context, 'voice-capture', {
+                numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+                processorOptions: { prerollMs: PREROLL_MS, chunkSamples: CHUNK }
+            });
+            var mutedOut = context.createGain();
+            mutedOut.gain.value = 0;                                      // relié pour être calculé, inaudible
+            graph.source.connect(node);
+            node.connect(mutedOut).connect(context.destination);
+            node.port.onmessage = onCapture;
+            return node;
+        }).catch(function () { return null; });
+    }
+
+    // Un contexte audio créé sans geste de l'utilisateur reste suspendu : relancé au premier geste.
+    function resumeAudio() {
+        if (audioContext && audioContext.state === 'suspended') { audioContext.resume(); }
     }
 
     function openMic(deviceId) {
@@ -143,7 +204,7 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
                 : 'Le micro exige une adresse https:// ou localhost.';
             return Promise.resolve(false);
         }
-        closeMic();
+        closeMic('cancelled');
         var audio = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
         if (deviceId) { audio.deviceId = { exact: deviceId }; }
         return navigator.mediaDevices.getUserMedia({ audio: audio }).then(function (s) {
@@ -154,9 +215,17 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
             });
             storage(DEVICE_KEY, track.getSettings().deviceId || '');
             el('voice-mic-message').textContent = 'Parle : la barre doit bouger.';
-            startMeter(s);
+            var graph = audioGraph(s);
+            audioContext = graph.context;
+            startMeter(graph);
             refreshIdle();
-            return listDevices(track.getSettings().deviceId).then(function () { return true; });
+            return startCapture(graph).then(function (node) {
+                if (audioContext === graph.context) {
+                    capture = node;
+                    if (inGame && !recording) { mute(!liveMic()); }
+                }
+                return listDevices(track.getSettings().deviceId);
+            }).then(function () { return true; });
         }).catch(function (error) {
             if (deviceId && error && error.name === 'OverconstrainedError') { return openMic(''); }
             micError(error);
@@ -179,12 +248,10 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
         });
     }
 
-    function startMeter(s) {
-        var Context = window.AudioContext || window.webkitAudioContext;
-        audioContext = new Context();
-        var analyser = audioContext.createAnalyser();
+    function startMeter(graph) {
+        var analyser = graph.context.createAnalyser();
         analyser.fftSize = 512;
-        audioContext.createMediaStreamSource(s).connect(analyser);
+        graph.source.connect(analyser);
         var data = new Uint8Array(analyser.fftSize);
         (function draw() {
             analyser.getByteTimeDomainData(data);
@@ -196,16 +263,28 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
         })();
     }
 
-    // En jeu, le micro est muet hors enregistrement : rien n'est capté entre deux phrases.
+    // En jeu, le micro est muet hors enregistrement : rien n'est capté entre deux phrases. Sauf avec
+    // le pré-enregistrement : la dernière seconde reste alors en mémoire dans le navigateur (jamais
+    // envoyée sans appui), et le micro garde ses réglages automatiques (gain, débruitage) à jour.
     function mute(muted) {
         if (stream) { stream.getAudioTracks().forEach(function (t) { t.enabled = !muted; }); }
+    }
+
+    function liveMic() {
+        return inGame && capture !== null && PREROLL_MS > 0;
+    }
+
+    function isRecording() {
+        return recorder !== null || (recording !== null && recording.pcm && recording.stop === null);
     }
 
     // --- Enregistrement -----------------------------------------------------------------------
 
     function startRecording() {
-        if (!inGame || !serviceReady || !stream || recorder) { return; }
+        if (!inGame || !serviceReady || !stream || recorder || recording) { return; }
         dropRequest();                                          // une nouvelle phrase remplace la précédente
+        resumeAudio();
+        if (capture) { startPcm(); return; }
         var types = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'];
         var type = types.find(function (t) { return MediaRecorder.isTypeSupported(t); });
         chunks = [];
@@ -233,25 +312,31 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
 
     function stopRecording() {
         clearTimeout(stopTimer);
-        if (recording && recording.stop === null) { recording.stop = performance.now(); }
+        if (recording && recording.stop === null) {
+            recording.stop = performance.now();
+            if (recording.pcm && capture) { capture.port.postMessage({ cmd: 'stop' }); }
+        }
         if (recorder && recorder.state !== 'inactive') { recorder.stop(); }
     }
 
     // reason : cancelled (Échap) | game_ended | disconnected | mic_lost | recorder_error
     function cancelRecording(reason) {
-        if (recorder) { discardReason = discardReason || reason || 'cancelled'; }
+        if (isRecording()) { discardReason = discardReason || reason || 'cancelled'; }
         discard = true;
         stopRecording();
     }
 
-    function headers(id, mime, outcome, durationMs) {
+    function headers(id, mime, outcome, durationMs, meta) {
+        meta = meta || {};
         return { 'Content-Type': 'application/octet-stream', 'X-Voice-Request-Id': id, 'X-Voice-Outcome': outcome,
-                 'X-Voice-Mime': mime, 'X-Voice-Duration-Ms': durationMs === null ? '' : String(durationMs) };
+                 'X-Voice-Mime': mime, 'X-Voice-Duration-Ms': durationMs === null ? '' : String(durationMs),
+                 'X-Voice-Preroll-Ms': String(meta.prerollMs || 0), 'X-Voice-Stream': meta.streamed ? '1' : '0' };
     }
 
     // Enregistrement non interprété : envoyé pour l'archive seulement, sans rien montrer au joueur.
-    function archiveOnly(rec, blob, mime, outcome, durationMs) {
+    function archiveOnly(rec, blob, mime, outcome, durationMs, meta) {
         if (!rec) { return; }
+        if (meta && meta.streamed) { socket.emit('voice_cancel', { request_id: rec.id, streamed: true }); }
         if (!blob.size) {
             socket.emit('voice_record_end', { request_id: rec.id, outcome: outcome === 'too_short' ? 'empty' : outcome,
                                               duration_ms: durationMs, mime: mime });
@@ -260,8 +345,84 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
         // keepalive : l'envoi survit au changement de page de fin d'essai.
         fetch('voice/submit', {
             method: 'POST', credentials: 'same-origin', body: blob, keepalive: blob.size < KEEPALIVE_MAX,
-            headers: headers(rec.id, mime, outcome, durationMs)
+            headers: headers(rec.id, mime, outcome, durationMs, meta)
         }).catch(function () { /* archive seulement : rien à montrer au joueur */ });
+    }
+
+    // --- Capture PCM (voice-worklet.js) -------------------------------------------------------
+
+    function startPcm() {
+        discard = false;
+        discardReason = null;
+        mute(false);
+        recording = { id: newId(), start: performance.now(), stop: null, pcm: true, chunks: [], samples: 0,
+                      preroll: 0, queue: [], sent: 0, sending: false, streaming: STREAM };
+        socket.emit('voice_record_start', { request_id: recording.id });
+        capture.port.postMessage({ cmd: 'start' });
+        stopTimer = setTimeout(stopRecording, MAX_MS);
+        setState('recording', HOTKEY.toUpperCase() + ' pour terminer, Échap pour annuler.', '');
+    }
+
+    function onCapture(event) {
+        var m = event.data, rec = recording;
+        if (!rec || !rec.pcm) { return; }
+        if (m.type === 'chunk') {
+            rec.chunks.push(m.samples);
+            rec.samples += m.samples.length;
+            if (m.preroll) { rec.preroll += m.samples.length; }
+            if (rec.streaming && rec.stop === null) { rec.queue.push(m.samples); pump(rec); }
+        } else if (m.type === 'stopped') {
+            finishPcm(rec);
+        }
+    }
+
+    // Morceaux envoyés un par un, dans l'ordre (le serveur refuse un trou) ; en retard, regroupés.
+    function pump(rec) {
+        if (rec.sending || !rec.queue.length || !rec.streaming || rec.stop !== null) { return; }
+        var n = 0, parts = [];
+        while (rec.queue.length && n + rec.queue[0].length <= MAX_CHUNK) { n += rec.queue[0].length; parts.push(rec.queue.shift()); }
+        if (!parts.length) { parts.push(rec.queue.shift()); n = parts[0].length; }
+        var body = new Int16Array(n), offset = 0;
+        parts.forEach(function (p) { body.set(p, offset); offset += p.length; });
+        rec.sending = true;
+        fetch('voice/chunk', {
+            method: 'POST', credentials: 'same-origin', body: body,      // Int16Array : petit-boutiste partout
+            headers: { 'Content-Type': 'application/octet-stream', 'X-Voice-Request-Id': rec.id,
+                       'X-Voice-Offset': String(rec.sent) }
+        }).then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; }).then(function (d) {
+            rec.sending = false;
+            if (d.accepted !== true) { rec.streaming = false; return; }   // plus de flux : la fin suffit
+            rec.sent += n;
+            pump(rec);
+        });
+    }
+
+    function wav(chunks, samples) {
+        var buffer = new ArrayBuffer(44 + samples * 2), view = new DataView(buffer), pos = 44;
+        function text(offset, value) { for (var i = 0; i < value.length; i++) { view.setUint8(offset + i, value.charCodeAt(i)); } }
+        text(0, 'RIFF'); view.setUint32(4, 36 + samples * 2, true); text(8, 'WAVE');
+        text(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+        view.setUint32(24, RATE, true); view.setUint32(28, RATE * 2, true); view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, samples * 2, true);
+        chunks.forEach(function (c) { for (var i = 0; i < c.length; i++, pos += 2) { view.setInt16(pos, c[i], true); } });
+        return new Blob([buffer], { type: 'audio/wav' });
+    }
+
+    function finishPcm(rec) {
+        if (recording !== rec) { return; }
+        recording = null;
+        clearTimeout(stopTimer);
+        mute(!liveMic());
+        var durationMs = Math.round((rec.stop === null ? performance.now() : rec.stop) - rec.start);
+        var blob = wav(rec.chunks, rec.samples);
+        var meta = { prerollMs: Math.round(rec.preroll * 1000 / RATE), streamed: rec.sent > 0 };
+        if (discard || !inGame) { archiveOnly(rec, blob, 'audio/wav', discardReason || 'game_ended', durationMs, meta); refreshIdle(); return; }
+        if (rec.samples - rec.preroll < 0.25 * RATE) {
+            archiveOnly(rec, blob, 'audio/wav', 'too_short', durationMs, meta);
+            setState('no_command', 'Je n\'ai rien entendu.');
+            return;
+        }
+        submit(rec.id, blob, 'audio/wav', durationMs, meta);
     }
 
     function finishRecording() {
@@ -278,15 +439,16 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
         submit(rec ? rec.id : newId(), blob, mime, durationMs);
     }
 
-    function submit(id, blob, mime, durationMs) {
+    function submit(id, blob, mime, durationMs, meta) {
         current = id;
+        currentStreamed = !!(meta && meta.streamed);
         setState('sending', '');
         resultTimer = setTimeout(function () {
             if (current === id) { dropRequest(); setState('error', 'Pas de réponse. Réessaie ou utilise les boutons.'); }
         }, RESULT_TIMEOUT_MS);
         fetch('voice/submit', {
             method: 'POST', credentials: 'same-origin', body: blob,
-            headers: headers(id, mime, 'submitted', durationMs)
+            headers: headers(id, mime, 'submitted', durationMs, meta)
         }).then(function (r) {
             if (r.status === 202 || current !== id) { return; }
             dropRequest();
@@ -301,12 +463,12 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
 
     function dropRequest() {
         clearTimeout(resultTimer);
-        if (current) { socket.emit('voice_cancel', { request_id: current }); }
+        if (current) { socket.emit('voice_cancel', { request_id: current, streamed: currentStreamed }); }
         current = null;
     }
 
     function toggle() {
-        if (recorder) { stopRecording(); } else { startRecording(); }
+        if (isRecording()) { stopRecording(); } else { startRecording(); }
     }
 
     // --- Événements ---------------------------------------------------------------------------
@@ -338,7 +500,7 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
     socket.on('start_game', function () {
         if (window.spectating) { return; }
         inGame = true;
-        mute(true);
+        mute(!liveMic());
         if (document.activeElement) { document.activeElement.blur(); }   // Espace reste réservé au jeu
         el('voice-panel').style.display = '';
         refreshIdle();
@@ -347,16 +509,17 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
     socket.on('end_game', function () { leaveGame(); closeMic(); });
     socket.on('end_lobby', leaveGame);
     socket.on('disconnect', function () { leaveGame('disconnected'); });
-    window.addEventListener('pagehide', closeMic);
+    window.addEventListener('pagehide', function () { closeMic('disconnected'); });
 
     // addEventListener natif : disable_key_listener() retire TOUS les keydown jQuery du document.
     window.addEventListener('keydown', function (e) {
+        resumeAudio();
         if (!inGame || e.repeat || e.ctrlKey || e.metaKey || e.altKey) { return; }
         if (e.key && e.key.toLowerCase() === HOTKEY) {
             e.preventDefault();
             toggle();
         } else if (e.key === 'Escape') {
-            if (recorder) { cancelRecording('cancelled'); }
+            if (isRecording()) { cancelRecording('cancelled'); }
             else if (current) { dropRequest(); refreshIdle(); }
         }
     });
@@ -364,6 +527,7 @@ $(function () {          // script chargé dans <head> : #config n'existe qu'une
     // --- Initialisation -----------------------------------------------------------------------
 
     el('voice-setup').style.display = '';
+    window.addEventListener('mousedown', resumeAudio);
     var button = el('voice-button');
     // Jamais de focus sur le bouton : Espace (= INTERACT) le déclencherait.
     button.addEventListener('mousedown', function (e) { e.preventDefault(); });

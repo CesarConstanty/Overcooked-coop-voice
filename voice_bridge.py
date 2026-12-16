@@ -3,7 +3,14 @@
 Stdlib + requests uniquement. Tourne dans la boucle eventlet du jeu : `requests` y est coopératif,
 aucun calcul n'est fait ici. Règle absolue : une panne du service vocal devient un message au
 joueur, jamais une exception vers le jeu.
+
+Pendant l'enregistrement, les morceaux d'audio reçus du navigateur sont relayés au service vocal
+(`stream_chunk`), avec le contexte de la partie : il transcrit et interprète dès la fin de la parole.
+La requête finale (`run`, `streamed=True`) lui permet de reprendre ce travail s'il porte exactement
+sur le même audio et le même texte. Le relais n'est qu'une avance : en cas d'échec, rien ne change.
 """
+import base64
+import hashlib
 import logging
 import os
 import re
@@ -19,6 +26,7 @@ logger = logging.getLogger("overcooked.voice")
 REQUEST_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 MAX_AUDIO_BYTES = int(os.getenv("VOICE_MAX_AUDIO_BYTES", str(512 * 1024)))
 MAX_PARALLEL = int(os.getenv("VOICE_MAX_PARALLEL", "4"))
+MAX_CHUNK_BYTES = 64 * 1024     # morceau d'enregistrement en cours : 2 s de PCM 16 kHz
 
 MESSAGES = {
     "unavailable": "La commande vocale est indisponible. Utilise les boutons.",
@@ -36,6 +44,11 @@ MESSAGES = {
     "invalid": "Je n'ai pas réussi à interpréter la phrase, peux-tu reformuler ?",
 }
 HEADERS = {"X-Voice-Client": "overcooked"}
+
+
+def stream_id(uid, request_id):
+    """Identifiant de l'enregistrement pour le service vocal, propre au participant."""
+    return "s" + hashlib.sha256(("%s:%s" % (uid, request_id)).encode("utf-8")).hexdigest()[:40]
 
 
 class VoiceBridge:
@@ -87,18 +100,44 @@ class VoiceBridge:
         with self._lock:
             return self._active.get(uid) == request_id
 
-    def run(self, uid, request_id, game, trial_id, audio, trace=None):
+    def stream_chunk(self, uid, request_id, game, offset, pcm):
+        """Morceau d'un enregistrement en cours (PCM 16 bits 16 kHz), relayé avec le contexte de jeu.
+        True si le service l'a pris. Ne lève jamais, ne journalise pas chaque échec (6 par seconde)."""
+        try:
+            config = (getattr(game, "config", None) or {}).get("voice") or {}
+            with game.lock:
+                context = game.voice_context()
+            body = {"id": stream_id(uid, request_id), "offset": int(offset),
+                    "pcm": base64.b64encode(pcm).decode("ascii"), "context": context,
+                    "rules_first": bool(config.get("rules_first", True))}
+            r = self._http.post(self._url + "/stream", headers=HEADERS, json=body, timeout=(0.5, 2))
+            return r.status_code == 200 and r.json().get("accepted") is True
+        except Exception:                        # noqa: BLE001 — service absent, réponse illisible...
+            logger.debug("[VOICE] morceau non relayé uid=%s", uid, exc_info=True)
+            return False
+
+    def drop_stream(self, uid, request_id):
+        """Enregistrement annulé : le service vocal oublie ce qu'il a commencé. Ne lève jamais."""
+        try:
+            self._http.post(self._url + "/stream/drop", headers=HEADERS, timeout=(0.5, 2),
+                            json={"id": stream_id(uid, request_id)})
+        except Exception:                        # noqa: BLE001
+            logger.debug("[VOICE] abandon non relayé uid=%s", uid, exc_info=True)
+
+    def run(self, uid, request_id, game, trial_id, audio, trace=None, streamed=False):
         """Traite une demande réservée par `begin`. Ne lève jamais.
 
-        `trace` (dict, facultatif) reçoit tout le détail du traitement pour l'archive vocale."""
+        `trace` (dict, facultatif) reçoit tout le détail du traitement pour l'archive vocale.
+        `streamed` : l'enregistrement a aussi été relayé par morceaux (stream_chunk)."""
         trace = {} if trace is None else trace
         trace.setdefault("timeline", {})
+        trace["streamed"] = bool(streamed)
         event = {"request_id": request_id, "time_submitted": self._elapsed(game),
                  "audio_bytes": len(audio), "status": "pending"}
         try:
             with game.lock:
                 game.voice_events.append(event)     # visible dans l'essai même s'il finit avant la réponse
-            result = self._process(uid, request_id, game, trial_id, audio, event, trace)
+            result = self._process(uid, request_id, game, trial_id, audio, event, trace, streamed)
         except Exception:
             logger.exception("[VOICE] échec inattendu uid=%s", uid)
             result = self._error("unavailable")
@@ -164,12 +203,13 @@ class VoiceBridge:
             logger.warning("[VOICE] %s refusé (422) : redémarrer le service vocal ?", path)
         return None, "unavailable"
 
-    def _process(self, uid, request_id, game, trial_id, audio, event, trace):
+    def _process(self, uid, request_id, game, trial_id, audio, event, trace, streamed=False):
         mark = lambda name: trace["timeline"].__setitem__(name, timepoint(game))
+        stream = {"X-Voice-Stream": stream_id(uid, request_id)} if streamed else {}
         self._send(uid, "voice_status", {"request_id": request_id, "state": "transcribing"})
         mark("asr_sent")
         asr, error = self._post("/asr", self._asr_timeout, data=audio,
-                                headers={"Content-Type": "application/octet-stream"})
+                                headers={"Content-Type": "application/octet-stream", **stream})
         mark("asr_done")
         trace["asr"] = asr if asr is not None else {"error": error}
         if error:
@@ -180,6 +220,8 @@ class VoiceBridge:
         if not text:
             return self._error("empty", "no_command", transcription="")
         if not self._is_current(uid, request_id):
+            if streamed:
+                self.drop_stream(uid, request_id)      # son interprétation spéculative ne servira plus
             return self._error("stale")
         self._send(uid, "voice_status", {"request_id": request_id, "state": "interpreting", "transcription": text})
 
@@ -189,7 +231,7 @@ class VoiceBridge:
         body = {"text": text, "context": context, "rules_first": bool(config.get("rules_first", True))}
         trace["interpretation"] = {"request": body}
         mark("interpret_sent")
-        data, error = self._post("/interpret", self._llm_timeout, json=body)
+        data, error = self._post("/interpret", self._llm_timeout, json=body, headers=stream)
         mark("interpret_done")
         trace["interpretation"]["response"] = data if data is not None else {"error": error}
         if error:

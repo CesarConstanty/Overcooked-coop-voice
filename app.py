@@ -36,8 +36,8 @@ from sqlalchemy import JSON
 from game import OvercookedGame, OvercookedTutorial, Game, OvercookedPsiturk, PlanningGame
 import game
 from page_tracker import PageTracker
-from voice_bridge import MAX_AUDIO_BYTES, REQUEST_ID, VoiceBridge
-from voice_archive import CLIENT_OUTCOMES, SUBMITTED, VoiceTrialArchive, save_orphan
+from voice_bridge import MAX_AUDIO_BYTES, MAX_CHUNK_BYTES, REQUEST_ID, VoiceBridge
+from voice_archive import CLIENT_OUTCOMES, SUBMITTED, ChunkBackup, VoiceTrialArchive, save_orphan
 from player_directives import command_scope_name
 from conditions import (bloc_config, bloc_config_for_step, condition_label as bloc_condition_label,
                         expand_conditions, validate_config as validate_conditions)
@@ -2461,6 +2461,10 @@ VOICE = VoiceBridge(get_game=get_curr_game, send=_voice_send, on_answer=_voice_o
 VOICE_ARCHIVES = {}
 VOICE_ARCHIVES_KEPT = 3
 
+# Morceaux reçus pendant l'enregistrement : archivés en WAV partiel si l'enregistrement complet
+# n'arrive pas avant la fin de l'essai (cf. ChunkBackup).
+VOICE_CHUNKS = ChunkBackup(MAX_AUDIO_BYTES)
+
 
 def _voice_archive_open(game):
     """Archive vocale de l'essai qui commence (voix activée seulement). Ne lève jamais."""
@@ -2503,6 +2507,11 @@ def _voice_archive_checkpoint(game):
 def _voice_archive_close(game, completed):
     archive = getattr(game, "voice_archive", None)
     if archive is not None:
+        try:
+            VOICE_CHUNKS.flush(getattr(game, "participant_uid", None), archive, game,
+                               lambda fn, *args: _locked(game, fn, *args))
+        except Exception:       # le filet de sécurité ne doit jamais empêcher la clôture
+            logger.exception("[VOICE_ARCHIVE] morceaux non archivés uid=%s", getattr(game, "participant_uid", None))
         archive.close(game, completed)
 
 
@@ -2571,21 +2580,26 @@ def voice_submit():
         return jsonify(error='bad_request'), 400
     mime = request.headers.get('X-Voice-Mime', '')[:100] or None
     duration_ms = _voice_duration_ms(request.headers.get('X-Voice-Duration-Ms'))
+    streamed = request.headers.get('X-Voice-Stream') == '1'
+    extra = {"capture": "pcm" if (mime or "").startswith("audio/wav") else "mediarecorder",
+             "preroll_ms": _voice_duration_ms(request.headers.get('X-Voice-Preroll-Ms')) or 0,
+             "streamed": streamed}
     # Partie courante même terminée ou sans voix : l'enregistrement doit trouver son essai.
     current = get_curr_game(uid)
     archive = _voice_archive_for(uid, request_id, current)
     size = request.content_length
     if not size:
         if archive is not None:
-            _locked(current, archive.receive, request_id, current, None, mime, "empty", duration_ms)
+            _locked(current, archive.receive, request_id, current, None, mime, "empty", duration_ms, extra)
         return jsonify(error='empty'), 411
     if size > MAX_AUDIO_BYTES:
         if archive is not None:
             _locked(current, archive.refuse, request_id, current, "too_large", VOICE_REFUSAL_SEEN["too_large"])
         return jsonify(error='too_long'), 413
     audio = request.get_data(cache=False)
+    VOICE_CHUNKS.discard(uid, request_id)            # l'enregistrement complet est arrivé
     if archive is not None:
-        _locked(current, archive.receive, request_id, current, audio, mime, outcome, duration_ms)
+        _locked(current, archive.receive, request_id, current, audio, mime, outcome, duration_ms, extra)
     else:
         user = get_current_user()
         config_id = ((user.config or {}).get('config_id') if user is not None else None)
@@ -2602,8 +2616,34 @@ def voice_submit():
         if archive is not None:
             _locked(game, archive.refuse, request_id, game, "busy", VOICE_REFUSAL_SEEN["busy"])
         return jsonify(error='busy'), 503
-    socketio.start_background_task(VOICE.run, uid, request_id, game, game.trial_id, audio, {})
+    socketio.start_background_task(VOICE.run, uid, request_id, game, game.trial_id, audio, {}, streamed)
     return jsonify(request_id=request_id), 202
+
+
+@app.route('/voice/chunk', methods=['POST'])
+def voice_chunk():
+    """Morceau d'un enregistrement EN COURS (PCM 16 bits, 16 kHz), relayé au service vocal pour
+    transcrire et interpréter dès la fin de la parole, avant l'appui de fin. Rien n'est archivé ni
+    appliqué ici : l'enregistrement complet arrive ensuite par /voice/submit. Un refus ne change
+    rien pour le participant (la réponse est seulement un peu plus lente)."""
+    uid, game = _voice_game()
+    if uid is None:
+        return jsonify(error='no_user'), 403
+    request_id = request.headers.get('X-Voice-Request-Id', '')
+    if not REQUEST_ID.match(request_id):
+        return jsonify(error='bad_request'), 400
+    try:
+        offset = int(request.headers.get('X-Voice-Offset', ''))
+    except ValueError:
+        return jsonify(error='bad_request'), 400
+    size = request.content_length or 0
+    if offset < 0 or not size or size > MAX_CHUNK_BYTES or size % 2:
+        return jsonify(error='bad_request'), 400
+    if game is None or not game._is_active:
+        return jsonify(error='no_game'), 409
+    pcm = request.get_data(cache=False)
+    VOICE_CHUNKS.add(uid, request_id, offset, pcm)
+    return jsonify(accepted=VOICE.stream_chunk(uid, request_id, game, offset, pcm))
 
 
 @socketio.on('voice_record_start')
@@ -2642,9 +2682,16 @@ def on_voice_record_end(data):
 
 @socketio.on('voice_cancel')
 def on_voice_cancel(data):
+    """Demande abandonnée (Échap, nouvelle phrase, fin d'essai) : plus de réponse attendue, et le
+    service vocal arrête ce qu'il avait commencé pendant l'enregistrement."""
     user = get_current_user()
-    if user is not None:
-        VOICE.cancel(user.uid, (data or {}).get('request_id') if isinstance(data, dict) else None)
+    if user is None:
+        return
+    raw = (data or {}).get('request_id') if isinstance(data, dict) else None
+    VOICE.cancel(user.uid, raw)
+    request_id = _voice_request_id(raw)
+    if request_id is not None and data.get('streamed'):
+        socketio.start_background_task(VOICE.drop_stream, user.uid, request_id)
 
 
 @socketio.on('connect') # est déclenché à chaque fois qu'un client se connect au serveur via Socket.IO

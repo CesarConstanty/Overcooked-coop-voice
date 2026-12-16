@@ -31,7 +31,7 @@
         "show_time_in_trial" : false,
         "show_score" : true,
         "bidirectionnelle" : true,
-        "voice" : {"enabled" : true, "rules_first" : true, "max_record_s" : 8, "hotkey" : "v"},
+        "voice" : {"enabled" : true, "rules_first" : true, "max_record_s" : 8, "hotkey" : "v", "preroll_ms" : 1000, "stream" : true},
         "player_commands" : "all",
         "completion_link" : "https://app.prolific.com/submissions/complete?cc=NotLikeThis",
         "researcher" : {

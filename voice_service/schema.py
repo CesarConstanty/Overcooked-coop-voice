@@ -203,6 +203,22 @@ class InterpretRequest(BaseModel):
     rules_first: bool = True
 
 
+class StreamChunk(BaseModel):
+    """Morceau d'enregistrement en cours (stream.py) : PCM 16 bits 16 kHz en base64, contexte de jeu
+    au moment de l'envoi (pour interpréter dès la fin de la parole)."""
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+    offset: int = Field(ge=0)
+    pcm: str = Field(max_length=200_000)
+    context: Context
+    rules_first: bool = True
+
+
+class StreamId(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+
+
 class OutCommand(BaseModel):
     """Commande canonique vérifiée. Une recette (set) ou une étape unique (set) équivaut
     exactement à un clic sur le bouton correspondant."""

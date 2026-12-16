@@ -219,3 +219,34 @@ def test_service_info():
         def get(self, url, **kw):
             raise requests.ConnectionError()
     assert VoiceBridge(lambda uid: None, lambda *a: None, http=Down()).info() == {"error": "ConnectionError"}
+
+
+def test_streamed_request_names_its_stream_in_both_calls():
+    http = Http()
+    game, sent = Game(), []
+    bridge = VoiceBridge(lambda uid: game, lambda uid, e, p: sent.append((e, p)), http=http)
+    assert bridge.begin("u", "req-00001")
+    bridge.run("u", "req-00001", game, "u_0_0", b"audio", streamed=True)
+    ids = {kw["headers"].get("X-Voice-Stream") for path, kw in http.calls}
+    assert len(ids) == 1 and None not in ids and result(sent)["status"] == "accepted"
+    http = Http()
+    run(http)
+    assert all("X-Voice-Stream" not in kw["headers"] for path, kw in http.calls)
+
+
+def test_chunks_are_relayed_with_game_context_and_never_raise():
+    import base64
+
+    class StreamHttp(Http):
+        def __init__(self, reply):
+            super().__init__()
+            self.replies["/stream"] = reply
+    http = StreamHttp(Response({"accepted": True}))
+    bridge = VoiceBridge(lambda uid: None, lambda *a: None, http=http)
+    assert bridge.stream_chunk("u", "req-00001", Game(), 2560, b"\x01\x00" * 10) is True
+    body = http.calls[0][1]["json"]
+    assert body["offset"] == 2560 and base64.b64decode(body["pcm"]) == b"\x01\x00" * 10
+    assert body["context"] == {"orders": [], "subtasks": ["serve"]} and body["rules_first"] is False
+    for reply in (requests.ConnectionError(), Response({"accepted": False}), Response(None, 500)):
+        assert VoiceBridge(lambda uid: None, lambda *a: None, http=StreamHttp(reply)).stream_chunk(
+            "u", "req-00001", Game(), 0, b"\x00\x00") is False

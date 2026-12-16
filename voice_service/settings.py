@@ -30,6 +30,12 @@ class Settings:
     asr_window_s: float = field(default_factory=lambda: _float("VOICE_ASR_WINDOW_S", 8))
     # Plafond de jetons générés : 16 + n par seconde de parole (garde-fou contre les boucles). 0 = aucun.
     asr_tokens_per_s: float = field(default_factory=lambda: _float("VOICE_ASR_TOKENS_PER_S", 12))
+    # Coupe de fin : audio transcrit jusqu'à la dernière parole + n s. C'est elle qui permet de transcrire
+    # pendant l'enregistrement ; plus courte, la transcription anticipée démarre plus tôt. Mesuré sur 26
+    # phrases : de 0,1 à 0,3 s, 25 identiques à « sans coupe » ; 0,05 s en dégrade une. Négatif = pas de coupe.
+    asr_tail_s: float = field(default_factory=lambda: _float("VOICE_ASR_TAIL_S", 0.2))
+    # Transcription et interprétation pendant l'enregistrement (stream.py) : 0 = désactivé.
+    stream_enabled: bool = field(default_factory=lambda: os.getenv("VOICE_STREAM", "1") == "1")
 
     # LLM
     llm_engine: str = field(default_factory=lambda: os.getenv("VOICE_LLM_ENGINE", "ollama"))

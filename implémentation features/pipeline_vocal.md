@@ -59,7 +59,7 @@ Si le service vocal ou Ollama ne tourne pas, la partie se joue normalement aux b
 
 ```json
 "bidirectionnelle" : true,
-"voice" : {"enabled" : true, "rules_first" : true, "max_record_s" : 8, "hotkey" : "v"},
+"voice" : {"enabled" : true, "rules_first" : true, "max_record_s" : 8, "hotkey" : "v", "preroll_ms" : 1000, "stream" : true},
 "player_commands" : "all"
 ```
 
@@ -69,6 +69,8 @@ Si le service vocal ou Ollama ne tourne pas, la partie se joue normalement aux b
 | `rules_first` | `true` : les phrases simples sont comprises sans LLM (plus rapide) ; `false` : tout passe par le LLM |
 | `max_record_s` | arrêt automatique de l'enregistrement, 12 s au plus |
 | `hotkey` | touche d'enregistrement |
+| `preroll_ms` | audio gardé AVANT l'appui (0 à 2 000 ms, défaut 0) : un premier mot dit en même temps que l'appui n'est plus coupé. Le micro reste alors ouvert pendant la partie ; la dernière seconde est gardée en mémoire dans le navigateur et n'est envoyée qu'avec un appui. **À mentionner dans le consentement.** |
+| `stream` | `true` (défaut) : l'audio part aussi par morceaux pendant l'enregistrement ; transcription et interprétation commencent dès la fin de la parole (voir « Traitement pendant l'enregistrement ») |
 | `player_commands` | consignes que le joueur peut donner, aux boutons comme à la voix : `all` (défaut), `proximal` (étapes seulement), `distal` (recettes seulement). Voir § 3 |
 
 **Par bloc** : un bloc de condition `Bidirectionnelle_Controle`, `Bidirectionnelle_Proximale` ou
@@ -164,6 +166,8 @@ Variables d'environnement du service vocal :
 | `VOICE_ASR_THREADS`, `VOICE_ASR_BEAM` | `3`, `1` | vitesse ou précision |
 | `VOICE_ASR_WINDOW_S` | `8` | fenêtre de l'encodeur de Whisper, en secondes ; `0` = 30 s d'origine (voir « Latence de Whisper ») |
 | `VOICE_ASR_TOKENS_PER_S` | `12` | plafond de jetons transcrits : 16 + n par seconde de parole, contre les boucles ; `0` = aucun |
+| `VOICE_ASR_TAIL_S` | `0.2` | coupe de fin : audio transcrit jusqu'à la dernière parole + n s ; négatif = pas de coupe (et plus de reprise du calcul anticipé) |
+| `VOICE_STREAM` | `1` | `0` : aucun calcul pendant l'enregistrement (les morceaux sont ignorés) |
 | `VOICE_HOST`, `VOICE_PORT` | `127.0.0.1`, `5055` | écoute ; garder la boucle locale (pas d'authentification) |
 
 Côté jeu : `VOICE_SERVICE_URL` (défaut `http://127.0.0.1:5055`).
@@ -347,6 +351,62 @@ Mesures sur la machine de développement (Whisper small int8, CPU, 3 cœurs) : 2
 # Comparer des fenêtres (0 = 30 s), réglages de l'archive : texte et temps de chaque étape
 <venv-voix>/bin/python -m voice_service.scripts.bench_asr "voice file" --windows 8 0 --ref-from-name
 ```
+
+### Traitement pendant l'enregistrement (15 décembre 2026)
+
+Le navigateur capte le micro en PCM 16 kHz (`static/js/voice-worklet.js`), sans compression. Pendant
+l'enregistrement, l'audio part par morceaux de 160 ms (`/voice/chunk`, relayé à `/stream` du service).
+Dès que le filtre de voix voit la parole finie (dernière parole + `VOICE_ASR_TAIL_S`), le service
+transcrit, puis interprète, sans attendre l'appui de fin. À l'appui, l'enregistrement complet (WAV)
+part comme avant et seul lui fait foi :
+
+- la transcription faite pendant l'enregistrement n'est reprise que si l'audio final, coupé de la même
+  façon, est identique échantillon pour échantillon (même entrée, même calcul, même résultat) ;
+- l'interprétation n'est reprise que pour le même texte, le même contexte de jeu et le même mode ;
+  sinon elle est annulée (connexion à Ollama coupée en ~0,1 s, point de sauvegarde du prompt intact,
+  vérifié) et refaite ;
+- rien n'est jamais appliqué au jeu avant l'appui.
+
+Coupe de fin : l'audio transcrit s'arrête 0,2 s après la dernière fenêtre de parole. C'est elle qui
+rend le calcul anticipé identique au calcul final. Plus elle est courte, plus le calcul anticipé part
+tôt. Mesure sur les 26 enregistrements (fenêtre de 8 s) :
+
+| Coupe | Identiques à « sans coupe » | Différence |
+|---|---|---|
+| 0,3 s | 25 | « Vachar chanonion » → « Vraichir un oignon » |
+| **0,1 à 0,2 s (défaut 0,2)** | **25** | « Vachar chanonion » → « Va chercher un oignon » (corrigée) |
+| 0 à 0,05 s | 24 | en plus : « Tu es en charge » → « Tu en charges » |
+
+Ce que cela fait gagner dépend du délai entre la fin de la parole et l'appui de fin. Le calcul anticipé
+part ~0,3 s après la dernière parole (coupe de 0,2 s + morceau de 160 ms + une fenêtre du filtre) : il
+fait gagner ce délai moins 0,3 s, au plus la transcription puis l'interprétation entières. Banc ci-dessous
+(machine de développement, Whisper small CPU 3 cœurs, LLM factice de 600 ms pour isoler la mécanique,
+26 enregistrements, 1 s de pré-enregistrement), temps mesurés depuis l'appui de fin :
+
+| Délai fin de parole → appui | Transcription, sans / avec flux (p50) | Réponse, sans / avec flux (p50) | Calcul anticipé repris |
+|---|---|---|---|
+| 0,3 s | 495 / 488 ms | 1 106 / 1 096 ms | 4 / 26 |
+| 0,6 s | 507 / 204 ms | 1 117 / **803 ms** | 26 / 26 |
+| 1,0 s | 502 / 16 ms | 1 112 / **472 ms** | 26 / 26 |
+
+Avec une coupe de 0,3 s, le gain à 0,6 s n'était que de 185 ms (22 reprises sur 26) : d'où 0,2 s.
+Délais réellement observés : 0,06 à 0,11 s dans les 3 enregistrements faits en jeu (appui presque
+simultané avec la fin de la phrase : rien à anticiper, seul un Whisper plus rapide aide) ; 0,56 s en
+médiane (0,03 à 1,27 s) dans `voice file/`. Le gain réel des participants se lira dans l'archive :
+
+```bash
+# Rejoue chaque enregistrement en temps réel dans le service, avec et sans flux
+<venv-voix>/bin/python -m voice_service.scripts.bench_stream "voice file" --reactions 0.3 0.6 1.0 --rules-first 0
+# --ollama http://127.0.0.1:11434 : vrai LLM (sur un PC sans GPU, Whisper et le LLM se gênent)
+```
+
+Archive : `asr.stream` (reprise ou non, et pourquoi ; fins de parole vues pendant l'enregistrement) et
+`interpretation.response.trace.speculative` ; `client.preroll_ms`, `client.capture`, `client.streamed`.
+Navigateur sans AudioWorklet : ancien enregistreur webm, sans pré-enregistrement ni flux.
+
+Filet de sécurité : le jeu garde les morceaux reçus ; si l'essai se ferme avant l'arrivée de
+l'enregistrement complet (page quittée en pleine phrase), ils sont archivés en WAV partiel
+(`client.partial`).
 
 ### Mesures du 3 décembre 2026
 

@@ -1,4 +1,7 @@
-"""Moteurs LLM interchangeables. Contrat : `complete(system, user) -> (texte, métriques)`."""
+"""Moteurs LLM interchangeables. Contrat : `complete(system, user, timeout_s, cancel) -> (texte, métriques)`."""
+import json
+import threading
+import time
 from dataclasses import replace
 
 import httpx
@@ -38,7 +41,41 @@ NUM_PREDICT = 40                 # jetons de réponse au plus (codes courts, cf.
 
 
 class LlmError(Exception):
-    """LLM injoignable, trop lent ou en erreur. Ne modifie jamais l'état du jeu."""
+    """LLM injoignable, trop lent, annulé ou en erreur. Ne modifie jamais l'état du jeu."""
+
+
+class Cancel:
+    """Annulation d'un appel en cours, depuis un autre fil : ferme la connexion, ce qui interrompt
+    aussi la génération côté Ollama (lecture du prompt comprise)."""
+
+    def __init__(self):
+        self._event, self._lock, self._closers = threading.Event(), threading.Lock(), []
+
+    def is_set(self):
+        return self._event.is_set()
+
+    def set(self):
+        with self._lock:
+            self._event.set()
+            closers, self._closers = self._closers, []
+        for close in closers:
+            try:
+                close()
+            except Exception:            # noqa: BLE001 — connexion déjà fermée
+                pass
+
+    def attach(self, close):
+        """Enregistre de quoi couper l'appel ; False s'il est déjà annulé."""
+        with self._lock:
+            if self._event.is_set():
+                return False
+            self._closers.append(close)
+            return True
+
+    def detach(self, close):
+        with self._lock:
+            if close in self._closers:
+                self._closers.remove(close)
 
 
 class OllamaEngine:
@@ -55,8 +92,8 @@ class OllamaEngine:
         text = "<|im_start|>system\n" + system.strip() + "<|im_end|>\n<|im_start|>user\n" + user
         return text + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" if complete else text
 
-    def _generate(self, system, user, timeout_s, num_predict, constrained):
-        payload = {"model": self.s.llm_model, "stream": False, "keep_alive": -1}
+    def _generate(self, system, user, timeout_s, num_predict, constrained, cancel=None):
+        payload = {"model": self.s.llm_model, "stream": cancel is not None, "keep_alive": -1}
         chatml = self.template == "chatml"
         if chatml:
             # `raw` : il faut maîtriser le prompt au jeton près, voir prime().
@@ -72,13 +109,18 @@ class OllamaEngine:
             payload["format"] = llm_json_schema()
         kwargs = {} if timeout_s is None else {"timeout": httpx.Timeout(timeout_s, connect=2)}
         try:
-            r = self._client.post(path, json=payload, **kwargs)
-            r.raise_for_status()
-            data = r.json()
-            content = data["response"] if chatml else data["message"]["content"]
+            if cancel is None:
+                r = self._client.post(path, json=payload, **kwargs)
+                r.raise_for_status()
+                data = r.json()
+                content = data["response"] if chatml else data["message"]["content"]
+            else:
+                data, content = self._stream(path, payload, kwargs, cancel, chatml, timeout_s)
         except httpx.TimeoutException as exc:
             raise LlmError("timeout") from exc
-        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        except (httpx.HTTPError, httpx.StreamError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            if cancel is not None and cancel.is_set():
+                raise LlmError("cancelled") from exc
             raise LlmError("unavailable: %s" % type(exc).__name__) from exc
         ms = lambda key: round(data.get(key, 0) / 1e6)
         return content, {
@@ -86,6 +128,32 @@ class OllamaEngine:
             "prompt_tokens": data.get("prompt_eval_count"), "prompt_ms": ms("prompt_eval_duration"),
             "out_tokens": data.get("eval_count"), "out_ms": ms("eval_duration"),
         }
+
+    def _stream(self, path, payload, kwargs, cancel, chatml, timeout_s):
+        """Même génération qu'en une seule réponse, lue jeton par jeton pour pouvoir l'annuler."""
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        parts = []
+        with self._client.stream("POST", path, json=payload, **kwargs) as r:
+            if not cancel.attach(r.close):
+                raise LlmError("cancelled")
+            try:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if cancel.is_set():
+                        raise LlmError("cancelled")
+                    if deadline is not None and time.monotonic() > deadline:
+                        raise LlmError("timeout")
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    if data.get("error"):
+                        raise LlmError("unavailable: %s" % data["error"])
+                    parts.append(data.get("response", "") if chatml else (data.get("message") or {}).get("content", ""))
+                    if data.get("done"):
+                        return data, "".join(parts)
+            finally:
+                cancel.detach(r.close)
+        raise LlmError("cancelled" if cancel.is_set() else "unavailable: réponse incomplète")
 
     def options(self, num_predict=NUM_PREDICT):
         return {**SAMPLING, "num_ctx": self.s.llm_num_ctx, "num_predict": num_predict,
@@ -118,8 +186,9 @@ class OllamaEngine:
         """
         return self._generate(system, user_prefix, timeout_s, 1, False)[1]
 
-    def complete(self, system, user, timeout_s=None):
-        return self._generate(system, user, timeout_s, NUM_PREDICT, True)
+    def complete(self, system, user, timeout_s=None, cancel=None):
+        """`cancel` (Cancel) : appel interruptible (interprétation spéculative)."""
+        return self._generate(system, user, timeout_s, NUM_PREDICT, True, cancel)
 
     def available(self):
         """True si Ollama répond et possède le modèle."""
@@ -145,8 +214,10 @@ class FakeLlm:
     def __init__(self, reply='["rien"]'):
         self.reply, self.calls = reply, []
 
-    def complete(self, system, user, timeout_s=None):
+    def complete(self, system, user, timeout_s=None, cancel=None):
         self.calls.append((system, user))
+        if cancel is not None and cancel.is_set():
+            raise LlmError("cancelled")
         reply = self.reply(user) if callable(self.reply) else self.reply
         if isinstance(reply, Exception):
             raise reply

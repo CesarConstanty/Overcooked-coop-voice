@@ -2,7 +2,9 @@
 
     trajectories/{config_id}/{uid}/Voice/bloc_{step}/essai_{n}/
         {trial_id}_historique_vocal.json    historique de l'essai : configuration, prompts, liste des vocaux
-        {trial_id}_voix_01.webm             enregistrement tel que reçu du navigateur (= ce qu'a reçu Whisper)
+        {trial_id}_voix_01.wav              enregistrement tel que reçu du navigateur (= ce qu'a reçu Whisper) ;
+                                            .wav (PCM 16 kHz) en principe, .webm si le navigateur ne permet
+                                            pas la capture directe. Commence `client.preroll_ms` AVANT l'appui.
         {trial_id}_voix_01.json             tout ce qui a suivi cet appui (voir RECORD ci-dessous)
         ...
 
@@ -27,6 +29,7 @@ va dans trajectories/_backup/Voice/{uid}/ et l'échec est journalisé. Aucune m�
 lève : une panne d'écriture ne doit jamais interrompre l'essai. Stdlib uniquement.
 """
 import hashlib
+import io
 import json
 import logging
 import os
@@ -34,6 +37,7 @@ import re
 import subprocess
 import threading
 import time
+import wave
 from copy import deepcopy
 from datetime import datetime
 
@@ -236,13 +240,17 @@ class VoiceTrialArchive:
             except Exception:      # noqa: BLE001
                 logger.exception("[VOICE_ARCHIVE] appui non archivé uid=%s request=%s", self.uid, request_id)
 
-    def receive(self, request_id, game, audio, mime=None, outcome=SUBMITTED, client_duration_ms=None):
-        """Fin de l'enregistrement : l'audio est écrit tout de suite, avant tout traitement."""
+    def receive(self, request_id, game, audio, mime=None, outcome=SUBMITTED, client_duration_ms=None,
+                client_extra=None):
+        """Fin de l'enregistrement : l'audio est écrit tout de suite, avant tout traitement.
+        `client_extra` : capture (pcm | mediarecorder), preroll_ms (audio gardé AVANT l'appui, au
+        début du fichier), streamed (envoyé aussi par morceaux pendant l'enregistrement)."""
         with self._lock:
             try:
                 record = self._record(request_id)
                 record["timeline"]["received"] = timepoint(game)
-                record["client"] = {"outcome": outcome, "duration_ms": client_duration_ms, "mime": mime}
+                record["client"] = {"outcome": outcome, "duration_ms": client_duration_ms, "mime": mime,
+                                    **(client_extra or {})}
                 if audio:
                     name = "%s.%s" % (self.paths[request_id], audio_extension(mime))
                     path = self._write(name, bytes(audio), overwrite=False)
@@ -522,6 +530,63 @@ class VoiceTrialArchive:
                 attempt["status"] = "unterminated"
         used = max([used] + [r.get("index") or 0 for r in recordings])
         return recordings, attempts, used
+
+
+def pcm_wav(pcm, rate=16000):
+    """PCM 16 bits mono -> WAV (format envoyé par le navigateur)."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(pcm))
+    return buffer.getvalue()
+
+
+class ChunkBackup:
+    """Copie de secours des morceaux relayés PENDANT l'enregistrement (/voice/chunk).
+
+    Normalement l'enregistrement complet arrive ensuite (/voice/submit) et la copie est jetée. Si
+    l'essai se ferme avant (page quittée en pleine phrase à la fin du chrono : l'envoi d'un WAV de
+    plus de 64 Ko ne survit pas au changement de page), `flush` archive ces morceaux en WAV partiel
+    (fin manquante, < 0,2 s en général) au lieu de laisser l'appui sans audio."""
+
+    def __init__(self, max_bytes, kept=3):
+        self._chunks, self._max, self._kept, self._lock = {}, max_bytes, kept, threading.Lock()
+
+    def add(self, uid, request_id, offset, pcm):
+        """Morceau à la suite des précédents seulement ; borné en taille et en nombre."""
+        key = (uid, request_id)
+        with self._lock:
+            if key not in self._chunks:
+                if offset != 0:
+                    return
+                mine = [k for k in self._chunks if k[0] == uid]
+                for old in mine[:max(0, len(mine) - self._kept + 1)]:
+                    del self._chunks[old]
+                self._chunks[key] = bytearray()
+            kept = self._chunks[key]
+            if offset == len(kept) // 2 and len(kept) + len(pcm) <= self._max:
+                kept += pcm
+
+    def discard(self, uid, request_id):
+        with self._lock:
+            self._chunks.pop((uid, request_id), None)
+
+    def flush(self, uid, archive, game, call=lambda fn, *args: fn(*args)):
+        """Archive en WAV partiel les enregistrements de cet essai restés sans audio. `call(fn, *args)` :
+        appel sous le verrou de la partie. Renvoie les request_id archivés ainsi."""
+        with self._lock:
+            mine = {k[1]: self._chunks.pop(k) for k in list(self._chunks) if k[0] == uid}
+        saved = []
+        for request_id, pcm in mine.items():
+            record = archive.records.get(request_id)
+            if not pcm or record is None or record.get("status") != "recording":
+                continue
+            call(archive.receive, request_id, game, pcm_wav(pcm), "audio/wav", "game_ended", None,
+                 {"capture": "pcm", "source": "stream_chunks", "partial": True})
+            saved.append(request_id)
+        return saved
 
 
 def save_orphan(uid, config_id, request_id, audio, mime, outcome, client_duration_ms, reason, root=ROOT):

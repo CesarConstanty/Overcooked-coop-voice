@@ -317,3 +317,34 @@ def test_service_description_kept_per_attempt_without_duplicates(tmp_path):
     h = history(tmp_path)
     assert h["attempts"][0]["voice_service"] == {"llm": {"model": "a"}}
     assert "voice_service" not in h["attempts"][1] and "voice_service" not in h["attempts"][2]
+
+
+def test_streamed_chunks_save_a_recording_cut_by_the_end_of_the_trial(tmp_path):
+    """Page quittée en pleine phrase : les morceaux déjà relayés sont archivés (WAV partiel)."""
+    import wave
+    from voice_archive import ChunkBackup
+    game, archive = open_archive(tmp_path)
+    backup = ChunkBackup(max_bytes=1000)
+    archive.press("req-00001", game)
+    archive.press("req-00002", game)
+    backup.add("u1", "req-00001", 0, b"\x01\x00" * 100)
+    backup.add("u1", "req-00001", 100, b"\x02\x00" * 50)
+    backup.add("u1", "req-00001", 999, b"\x03\x00")          # trou : ignoré
+    backup.add("u1", "req-00002", 0, b"\x01\x00" * 10)
+    archive.receive("req-00002", game, b"wav-complet", "audio/wav", "submitted", 900)   # arrivé normalement
+    assert backup.flush("u1", archive, game) == ["req-00001"]
+    record = read(folder(tmp_path) / "u1_1_0_voix_01.json")
+    assert record["status"] == "game_ended" and record["client"]["partial"] is True
+    with wave.open(str(folder(tmp_path) / record["audio"]["file"])) as w:
+        assert (w.getframerate(), w.getnframes()) == (16000, 150)
+    assert backup.flush("u1", archive, game) == []            # rien deux fois
+
+
+def test_receive_keeps_capture_details(tmp_path):
+    game, archive = open_archive(tmp_path)
+    archive.press("req-00001", game)
+    archive.receive("req-00001", game, b"wav", "audio/wav", "submitted", 1200,
+                    {"capture": "pcm", "preroll_ms": 1000, "streamed": True})
+    client = read(folder(tmp_path) / "u1_1_0_voix_01.json")["client"]
+    assert client == {"outcome": "submitted", "duration_ms": 1200, "mime": "audio/wav", "capture": "pcm",
+                      "preroll_ms": 1000, "streamed": True}
